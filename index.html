@@ -15,7 +15,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs }
+import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs, query, orderBy, limit, deleteDoc }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 
 const firebaseConfig = {
@@ -40,7 +40,7 @@ try {
 }
 
 window._fb = {
-  fns: { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile, doc, setDoc, getDoc, onSnapshot, collection, getDocs },
+  fns: { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile, doc, setDoc, getDoc, onSnapshot, collection, getDocs, query, orderBy, limit, deleteDoc },
   auth: fbAuth, db: fbDb
 };
 
@@ -843,9 +843,10 @@ function saveData(){
   LSS('notified',data.notified);
   LSS('notes',data.notes);
   LSS('ots',data.ots);
+  markBackupDirty();
   cloudSave();
 }
-function saveCfg(){ window._appCfg=cfg; LSS('cfg',cfg); cloudSave(); }
+function saveCfg(){ window._appCfg=cfg; LSS('cfg',cfg); markBackupDirty(); cloudSave(); }
 
 let _saveTimer=null;
 function cloudSave(){
@@ -887,6 +888,140 @@ function setSyncStatus(s){
   if(s==='ok') { el.className='sync-badge s-ok';  el.innerHTML='☁️ Sincronizado'; }
   if(s==='ing'){ el.className='sync-badge s-ing'; el.innerHTML='↻ Guardando…'; }
   if(s==='off'){ el.className='sync-badge s-off'; el.innerHTML='⚡ Solo local'; }
+}
+
+// ══════════════════════════════════════════
+// RESPALDOS AUTOMÁTICOS EN LA NUBE (historial de versiones)
+// ══════════════════════════════════════════
+// Cada vez que se abre la app (y ya pasaron 12h desde el último), se guarda
+// una copia completa con fecha/hora en users/{uid}/backups/{timestamp}.
+// Se conservan solo las últimas 14 versiones (se borran las más viejas).
+// Marca/lee si hay cambios pendientes de respaldar (para no crear
+// una versión nueva si nada cambió realmente desde la última vez)
+function markBackupDirty(){
+  if(window._guestMode || !window._currentUser) return;
+  try{ localStorage.setItem('tc3_backupDirty_' + window._currentUser.uid, '1'); }catch(e){}
+}
+function clearBackupDirty(){
+  if(!window._currentUser) return;
+  try{ localStorage.setItem('tc3_backupDirty_' + window._currentUser.uid, '0'); }catch(e){}
+}
+function isBackupDirty(){
+  if(!window._currentUser) return false;
+  try{
+    const v = localStorage.getItem('tc3_backupDirty_' + window._currentUser.uid);
+    // Si nunca se ha registrado (primera vez), se considera "con cambios"
+    // para que quede al menos una versión inicial guardada.
+    return v === null || v === '1';
+  }catch(e){ return true; }
+}
+
+async function maybeAutoBackup(){
+  if(window._guestMode || !window._currentUser) return;
+  try{
+    if(!isBackupDirty()) return; // nada nuevo que respaldar — no crear versión vacía
+    const key = 'tc3_lastAutoBackup_' + window._currentUser.uid;
+    const last = parseInt(localStorage.getItem(key) || '0');
+    if(Date.now() - last < 60*60*1000) return; // máx. 1 respaldo por hora, para agrupar varios cambios seguidos
+    await runAutoBackup();
+    localStorage.setItem(key, String(Date.now()));
+    clearBackupDirty();
+  }catch(e){ console.warn('Respaldo automático falló:', e); }
+}
+
+async function runAutoBackup(){
+  if(!window._fb || !window._fb.db || !window._fb.fns || !window._currentUser) return;
+  const { doc:_doc, setDoc:_setDoc, collection:_col, getDocs:_getDocs, query:_query, orderBy:_orderBy, limit:_limit, deleteDoc:_delDoc } = window._fb.fns;
+  const uid = window._currentUser.uid;
+  const snapshot = {
+    cfg: cfg || null,
+    bookings: data.bookings || {},
+    tickets:  data.tickets  || {},
+    notes:    data.notes    || {},
+    ots:      data.ots      || {},
+    notified: data.notified || {},
+    createdAt: Date.now(),
+    createdAtLegible: new Date().toLocaleString('es-CL')
+  };
+  const backupId = String(Date.now());
+  try{
+    const ref = _doc(window._fb.db, 'users', uid, 'backups', backupId);
+    await _setDoc(ref, snapshot);
+    addNotifLog('🕰️ Respaldo automático guardado en la nube', 'ok');
+  }catch(e){ console.warn('No se pudo guardar el respaldo automático:', e); return; }
+
+  // Rotación: conservar solo las últimas 14 versiones
+  try{
+    const colRef = _col(window._fb.db, 'users', uid, 'backups');
+    const qy = _query(colRef, _orderBy('createdAt','desc'), _limit(50));
+    const snaps = await _getDocs(qy);
+    const docs=[]; snaps.forEach(s=>docs.push(s));
+    const KEEP=14;
+    if(docs.length>KEEP){
+      for(const d of docs.slice(KEEP)){ await _delDoc(d.ref); }
+    }
+  }catch(e){ console.warn('No se pudieron rotar respaldos antiguos:', e); }
+}
+
+async function loadAutoBackupsList(){
+  const cont=document.getElementById('autoBackupsList'); if(!cont) return;
+  if(window._guestMode || !window._currentUser){
+    cont.innerHTML='<div style="font-size:12px;color:var(--tx3)">Disponible solo si usas cuenta (no en modo local).</div>';
+    return;
+  }
+  cont.innerHTML='<div style="font-size:12px;color:var(--tx3)">Cargando…</div>';
+  try{
+    const { collection:_col, getDocs:_getDocs, query:_query, orderBy:_orderBy, limit:_limit } = window._fb.fns;
+    const uid=window._currentUser.uid;
+    const colRef=_col(window._fb.db, 'users', uid, 'backups');
+    const qy=_query(colRef, _orderBy('createdAt','desc'), _limit(14));
+    const snaps=await _getDocs(qy);
+    const items=[]; snaps.forEach(s=>items.push({id:s.id, data:s.data()}));
+    if(!items.length){
+      cont.innerHTML='<div style="font-size:12px;color:var(--tx3)">Aún no hay respaldos automáticos. Se crea uno solo cada vez que abres la app (máximo cada 12 h).</div>';
+      return;
+    }
+    cont.innerHTML=items.map(it=>{
+      const d=it.data;
+      const label=d.createdAtLegible||new Date(d.createdAt).toLocaleString('es-CL');
+      const nRes=Object.keys(d.bookings||{}).length;
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--gray-bd);border-radius:8px;margin-bottom:6px">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--text)">${esc(label)}</div>
+          <div style="font-size:11px;color:var(--tx3)">${nRes} reserva${nRes!==1?'s':''} guardada${nRes!==1?'s':''}</div>
+        </div>
+        <button class="btn-ghost" style="padding:5px 10px;font-size:11px" onclick="restoreAutoBackup('${it.id}')">↩️ Restaurar</button>
+      </div>`;
+    }).join('');
+  }catch(e){
+    cont.innerHTML='<div style="font-size:12px;color:var(--red-tx)">No se pudo cargar la lista de respaldos.</div>';
+    console.error(e);
+  }
+}
+
+async function restoreAutoBackup(backupId){
+  if(!confirm('¿Restaurar esta versión? Reemplazará TODOS los datos actuales (reservas, tickets, notas, OT) por los de este respaldo.\n\nEsta acción no se puede deshacer.')) return;
+  try{
+    const { doc:_doc, getDoc:_getDoc } = window._fb.fns;
+    const uid=window._currentUser.uid;
+    const ref=_doc(window._fb.db, 'users', uid, 'backups', backupId);
+    const snap=await _getDoc(ref);
+    if(!snap.exists()){ showToast('❌ Ese respaldo ya no existe'); return; }
+    const b=snap.data();
+    if(b.cfg) cfg=b.cfg;
+    data.bookings=b.bookings||{};
+    data.tickets =b.tickets ||{};
+    data.notes   =b.notes   ||{};
+    data.ots     =b.ots     ||{};
+    data.notified=b.notified||{};
+    saveCfg(); saveData();
+    showToast('✅ Versión restaurada correctamente');
+    addNotifLog('↩️ Restaurado un respaldo automático', 'warn');
+    renderCfg();
+  }catch(e){
+    showToast('❌ No se pudo restaurar ese respaldo');
+    console.error(e);
+  }
 }
 
 // ══════════════════════════════════════════
@@ -941,6 +1076,9 @@ window.showApp=function(){
   requestNotifPermission();
   // Sincronizar GAS con los bookings actuales al iniciar
   setTimeout(() => syncToGAS(), 3000);
+  // Respaldo automático silencioso — solo si hubo cambios reales (máx. 1 por hora)
+  setTimeout(() => maybeAutoBackup(), 5000);
+  setInterval(() => { if(!window._guestMode) maybeAutoBackup(); }, 30*60*1000);
 };
 
 window.addEventListener('load',()=>{
@@ -1748,10 +1886,19 @@ function renderCfg(){
       </div>
     </div>
 
-    <div class="card" style="border-color:#93c5fd">
-      <div class="cfg-title" style="margin-top:0;color:var(--blue-tx)">💾 Respaldo manual</div>
+    <div class="card" style="border-color:#86efac">
+      <div class="cfg-title" style="margin-top:0;color:var(--green-tx)">🕰️ Respaldos automáticos (nube)</div>
       <div style="font-size:12px;color:var(--tx3);margin-bottom:10px;line-height:1.6">
-        Descarga una copia de todos tus datos (reservas, tickets, notas y OT) a un archivo. Guárdalo en un lugar seguro — te permite recuperar todo si algo falla con la sincronización.
+        La app guarda automáticamente una copia completa en tu cuenta <b>solo cuando hay cambios reales</b> (agendar, borrar, marcar asistencia, notas, OT), con un máximo de una versión nueva por hora — para no crear copias vacías o innecesarias. Se conservan las últimas 14 versiones, cada una con su fecha y hora exactas. Si algo se pierde, puedes volver a una versión anterior aquí:
+      </div>
+      <div id="autoBackupsList" style="margin-bottom:8px"></div>
+      <button class="btn-ghost" style="padding:6px 12px;font-size:12px" onclick="loadAutoBackupsList()">🔄 Actualizar lista</button>
+    </div>
+
+    <div class="card" style="border-color:#93c5fd">
+      <div class="cfg-title" style="margin-top:0;color:var(--blue-tx)">💾 Respaldo manual (archivo)</div>
+      <div style="font-size:12px;color:var(--tx3);margin-bottom:10px;line-height:1.6">
+        Además del respaldo automático, puedes descargar una copia a un archivo propio (por ejemplo antes de un cambio grande, o para guardar fuera de la nube).
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button class="btn btn-blue" style="padding:8px 16px;font-size:13px" onclick="exportBackup()">⬇️ Descargar respaldo</button>
@@ -1854,6 +2001,8 @@ function renderCfg(){
   renderNotifLog();
   // Verificar GAS al abrir config
   setTimeout(testGASConnection, 500);
+  // Cargar lista de respaldos automáticos
+  setTimeout(loadAutoBackupsList, 300);
 }
 function renderCBlocks(lv){
   const arr=lv==='basica'?cfg.blocksBasica:cfg.blocksMedia;
