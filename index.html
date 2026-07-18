@@ -3,8 +3,10 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<meta name="theme-color" content="#1a56db"/>
+<meta name="theme-color" content="#1a56db" id="themeColorMeta"/>
 <title>Taller de Computación</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%231a56db'/><rect x='10' y='14' width='44' height='28' rx='4' fill='none' stroke='white' stroke-width='3.5'/><rect x='14' y='18' width='36' height='20' rx='2' fill='%23e8f0fe'/><rect x='14' y='18' width='36' height='20' rx='2' fill='%231d8cf8' opacity='.35'/><rect x='24' y='44' width='16' height='3' rx='1.5' fill='white' opacity='.8'/><rect x='18' y='49' width='28' height='3' rx='1.5' fill='white' opacity='.6'/><circle cx='32' cy='28' r='6' fill='white' opacity='.9'/><path d='M29 28 L32 25 L35 28 L32 31 Z' fill='%231a56db'/></svg>"/>
+<link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%231a56db'/><rect x='10' y='14' width='44' height='28' rx='4' fill='none' stroke='white' stroke-width='3.5'/><rect x='14' y='18' width='36' height='20' rx='2' fill='%23e8f0fe'/><rect x='24' y='44' width='16' height='3' rx='1.5' fill='white' opacity='.8'/><rect x='18' y='49' width='28' height='3' rx='1.5' fill='white' opacity='.6'/><circle cx='32' cy='28' r='6' fill='white' opacity='.9'/></svg>"/>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
@@ -13,7 +15,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs, deleteDoc }
+import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 
 const firebaseConfig = {
@@ -38,8 +40,7 @@ try {
 }
 
 window._fb = {
-  fns: { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile,
-         doc, setDoc, getDoc, onSnapshot, collection, getDocs, deleteDoc },
+  fns: { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile, doc, setDoc, getDoc, onSnapshot, collection, getDocs },
   auth: fbAuth, db: fbDb
 };
 
@@ -48,10 +49,18 @@ window.saveToCloud = async function(uid) {
   try {
     const user = window._currentUser;
     const userEmail = user ? (user.email || '') : '';
+    const bookingsBasica = {};
+    const bookingsMedia  = {};
+    Object.entries(window._appData.bookings || {}).forEach(([k, v]) => {
+      if (v && v.level === 'basica') bookingsBasica[k] = v;
+      else if (v && v.level === 'media') bookingsMedia[k] = v;
+    });
     const ref = doc(fbDb, 'users', uid, 'data', 'main');
     await setDoc(ref, {
       cfg:             window._appCfg   || null,
       bookings:        window._appData.bookings || {},
+      bookingsBasica,
+      bookingsMedia,
       tickets:         window._appData.tickets  || {},
       notified:        window._appData.notified || {},
       ots:             window._appData.ots      || {},
@@ -84,6 +93,8 @@ window.loadCloudData = async function(uid) {
       if (d2.updatedAt && d2.updatedAt > (window._lastSave || 0)) {
         if (d2.cfg)      window._appCfg = d2.cfg;
         if (d2.bookings) window._appData.bookings = d2.bookings;
+        // Solo sobreescribir tickets si la nube es MÁS reciente que el último cambio local
+        // Esto evita que tickets sincronizados con el bug anterior vuelvan a aparecer
         if (d2.tickets && d2.updatedAt > (window._lastTicketChange || 0)){
           window._appData.tickets = d2.tickets;
         }
@@ -93,72 +104,6 @@ window.loadCloudData = async function(uid) {
       }
     });
   } catch(e) { console.error('Cloud load:', e); }
-};
-
-// ── INVITATION LINK SYSTEM ──
-window.createInviteLink = async function(uid) {
-  if (!uid || !fbDb) return null;
-  try {
-    // Generar token único
-    const token = 'inv_' + uid.slice(0,8) + '_' + Math.random().toString(36).slice(2,10);
-    const inviteRef = doc(fbDb, 'invites', token);
-    await setDoc(inviteRef, {
-      ownerUid:   uid,
-      ownerName:  window._currentUser?.displayName || window._currentUser?.email || 'Encargado',
-      schoolName: window._appCfg?.schoolName || 'Taller de Computación',
-      createdAt:  Date.now(),
-      active:     true
-    });
-    // Guardar token en datos del usuario
-    const userRef = doc(fbDb, 'users', uid, 'data', 'main');
-    const snap = await getDoc(userRef);
-    const existing = snap.exists() ? (snap.data().inviteTokens || []) : [];
-    if (!existing.includes(token)) existing.push(token);
-    await setDoc(userRef, { inviteTokens: existing }, { merge: true });
-    return token;
-  } catch(e) { console.error('createInviteLink:', e); return null; }
-};
-
-window.getInviteLinks = async function(uid) {
-  if (!uid || !fbDb) return [];
-  try {
-    const userRef = doc(fbDb, 'users', uid, 'data', 'main');
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) return [];
-    return snap.data().inviteTokens || [];
-  } catch(e) { return []; }
-};
-
-window.revokeInviteLink = async function(uid, token) {
-  if (!uid || !fbDb || !token) return;
-  try {
-    // Marcar como inactivo en invites
-    const inviteRef = doc(fbDb, 'invites', token);
-    await setDoc(inviteRef, { active: false }, { merge: true });
-    // Quitar del array del usuario
-    const userRef = doc(fbDb, 'users', uid, 'data', 'main');
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const tokens = (snap.data().inviteTokens || []).filter(t => t !== token);
-      await setDoc(userRef, { inviteTokens: tokens }, { merge: true });
-    }
-  } catch(e) { console.error('revokeInviteLink:', e); }
-};
-
-// ── Cargar datos de propietario del link (modo solo lectura) ──
-window.loadInviteData = async function(token) {
-  if (!fbDb || !token) return null;
-  try {
-    const inviteRef = doc(fbDb, 'invites', token);
-    const inviteSnap = await getDoc(inviteRef);
-    if (!inviteSnap.exists() || !inviteSnap.data().active) return null;
-    const { ownerUid, ownerName, schoolName } = inviteSnap.data();
-    const dataRef = doc(fbDb, 'users', ownerUid, 'data', 'main');
-    const dataSnap = await getDoc(dataRef);
-    if (!dataSnap.exists()) return null;
-    const d = dataSnap.data();
-    return { ownerName, schoolName, cfg: d.cfg, bookings: d.bookings || {}, tickets: d.tickets || {} };
-  } catch(e) { console.error('loadInviteData:', e); return null; }
 };
 
 if (fbAuth) {
@@ -190,6 +135,117 @@ if (fbAuth) {
   --sh:0 1px 4px rgba(0,0,0,.08);--shm:0 6px 20px rgba(0,0,0,.13);
   --slot-h:62px;
 }
+
+/* ── DARK THEME ── */
+[data-theme="dark"] {
+  --blue:#4f8ef7;--blue-dk:#1a56db;--blue-lt:rgba(79,142,247,.15);--blue-tx:#93c5fd;
+  --green:#34d399;--green-lt:rgba(52,211,153,.12);--green-tx:#6ee7b7;
+  --brk-bg:rgba(52,211,153,.1);--brk-tx:#6ee7b7;--brk-bd:rgba(52,211,153,.25);
+  --red:#f87171;--red-lt:rgba(248,113,113,.12);--red-tx:#fca5a5;
+  --amber:#fbbf24;--amber-lt:rgba(251,191,36,.12);--amber-tx:#fde68a;
+  --gray:#9ca3af;--gray-lt:rgba(255,255,255,.06);--gray-bd:rgba(255,255,255,.1);
+  --slot:#1e2a3a;--slot-bd:#2d3f55;--slot-tx:#4a6080;
+  --text:#e2e8f0;--tx2:#a0aec0;--tx3:#64748b;
+  --bg:#0f1923;--card:#172030;
+  --sh:0 1px 4px rgba(0,0,0,.3);--shm:0 6px 20px rgba(0,0,0,.5);
+}
+
+[data-theme="dark"] body::before {
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:radial-gradient(ellipse 80% 50% at 50% -5%,rgba(26,86,219,.08) 0%,transparent 70%);
+}
+
+[data-theme="dark"] .header {
+  background: linear-gradient(135deg,#0d1a2e,#1240a8) !important;
+}
+[data-theme="dark"] #authScreen {
+  background: linear-gradient(140deg,#030d26 0%,#0d2060 55%,#0f4a8f 100%) !important;
+}
+[data-theme="dark"] #portalScreen { background: #0f1923 !important; }
+[data-theme="dark"] .portal-card { background: #172030; border-color: rgba(255,255,255,.08); color: #e2e8f0; }
+[data-theme="dark"] .portal-title { color: #e2e8f0; }
+[data-theme="dark"] .portal-sub { color: #64748b; }
+[data-theme="dark"] .portal-btn-secondary { background: #1e2a3a; color: #a0aec0; }
+[data-theme="dark"] .portal-btn-secondary:hover { background: #263347; }
+[data-theme="dark"] .portal-hint { color: #4a6080; }
+[data-theme="dark"] .auth-card { background: #172030; }
+[data-theme="dark"] .auth-card h1 { color: #e2e8f0; }
+[data-theme="dark"] .auth-card p { color: #64748b; }
+[data-theme="dark"] .auth-tabs { background: #1e2a3a; }
+[data-theme="dark"] .auth-tab.active { background: var(--blue); color: #fff; box-shadow: none; }
+[data-theme="dark"] .inp { background: #1e2a3a; border-color: rgba(255,255,255,.12); color: #e2e8f0; }
+[data-theme="dark"] .inp:focus { border-color: var(--blue); }
+[data-theme="dark"] .inp::placeholder { color: #4a6080; }
+[data-theme="dark"] .modal { background: #172030; color: #e2e8f0; }
+[data-theme="dark"] .modal h3 { color: #e2e8f0; }
+[data-theme="dark"] .fr label { color: #a0aec0; }
+[data-theme="dark"] .card { background: #172030; border-color: rgba(255,255,255,.08); }
+[data-theme="dark"] .tab:not(.ab):not(.am):not(.an):not(.aot):not(.at) { background: #172030; border-color: rgba(255,255,255,.08); color: #64748b; }
+[data-theme="dark"] .tab.at { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.1); color: #a0aec0; }
+[data-theme="dark"] .tab.an { background: rgba(251,191,36,.1); border-color: rgba(251,191,36,.3); color: #fde68a; }
+[data-theme="dark"] .tab.aot { background: rgba(139,92,246,.1); border-color: rgba(139,92,246,.25); color: #c4b5fd; }
+[data-theme="dark"] .slot { background: #1e2a3a; border-color: #2d3f55; }
+[data-theme="dark"] .slot.can-click:hover { background: #1e3358; border-color: #4f8ef7; }
+[data-theme="dark"] .slot.is-past { background: #141e2b; border-color: #1e2a3a; }
+[data-theme="dark"] .btn-ghost { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.12); color: #a0aec0; }
+[data-theme="dark"] .btn-ghost:hover { background: rgba(255,255,255,.1); }
+[data-theme="dark"] .nota-card2 { border-color: rgba(255,255,255,.1) !important; }
+[data-theme="dark"] .nota-title-inp2 { color: #e2e8f0 !important; }
+[data-theme="dark"] .nota-body2 { color: #a0aec0 !important; }
+[data-theme="dark"] .nota2-meta, [data-theme="dark"] .nota2-words { color: rgba(255,255,255,.3) !important; }
+[data-theme="dark"] .nota-title-inp2::placeholder, [data-theme="dark"] .nota-body2::placeholder { color: rgba(255,255,255,.18) !important; }
+[data-theme="dark"] .ot-item { background: #172030; border-color: rgba(255,255,255,.08); }
+[data-theme="dark"] .ot-item.ot-done { background: #131d2b; }
+[data-theme="dark"] .ot-desc { color: #a0aec0; }
+[data-theme="dark"] .ot-checkmark { background: #1e2a3a; border-color: rgba(255,255,255,.2); }
+[data-theme="dark"] .week-nav button { background: transparent; border-color: rgba(255,255,255,.1); color: #a0aec0; }
+[data-theme="dark"] .week-nav button:hover { background: rgba(255,255,255,.06); }
+[data-theme="dark"] .inp-sm { background: #1e2a3a; border-color: rgba(255,255,255,.12); color: #e2e8f0; }
+[data-theme="dark"] select option { background: #1e2a3a; color: #e2e8f0; }
+[data-theme="dark"] .notif-log { background: #131d2b; border-color: rgba(255,255,255,.08); }
+[data-theme="dark"] .gas-banner { background: linear-gradient(135deg,#0a2018,#0d2c1a); border-color: rgba(52,211,153,.25); }
+[data-theme="dark"] .gas-banner.error { background: linear-gradient(135deg,#200a0a,#2c0d0d); border-color: rgba(248,113,113,.25); }
+[data-theme="dark"] .gas-banner.warn { background: linear-gradient(135deg,#201800,#2c2000); border-color: rgba(251,191,36,.25); }
+[data-theme="dark"] .zoom-controls { background: rgba(23,32,48,.95); border-color: rgba(255,255,255,.1); }
+[data-theme="dark"] .user-dd { background: #172030; border-color: rgba(255,255,255,.1); }
+[data-theme="dark"] .ud-item:hover { background: rgba(255,255,255,.05); }
+[data-theme="dark"] .ud-sep { background: rgba(255,255,255,.08); }
+[data-theme="dark"] .ud-info { color: #64748b; border-color: rgba(255,255,255,.08); }
+[data-theme="dark"] #notaSearch { background: #1e2a3a !important; border-color: rgba(255,255,255,.12) !important; color: #e2e8f0 !important; }
+
+/* Smooth transitions */
+*, *::before, *::after {
+  transition-property: background-color, border-color, color, box-shadow;
+  transition-duration: 0.2s;
+  transition-timing-function: ease;
+}
+button, input, select, textarea { transition-duration: 0.1s; }
+
+/* Theme toggle button */
+.theme-toggle {
+  background: rgba(255,255,255,.14);
+  border: 1px solid rgba(255,255,255,.24);
+  color: #fff;
+  border-radius: var(--rs);
+  padding: 7px 10px;
+  font-size: 16px;
+  cursor: pointer;
+  line-height: 1;
+  transition: background .15s;
+  display: flex;align-items:center;gap:5px;
+}
+.theme-toggle:hover { background: rgba(255,255,255,.26); }
+
+/* Copy button for notes */
+.nota-copy-btn {
+  background: none; border: none; cursor: pointer;
+  color: rgba(0,0,0,.3); font-size: 13px; padding: 2px 5px;
+  border-radius: 5px; transition: all .15s; line-height: 1;
+}
+.nota-copy-btn:hover { background: rgba(0,0,0,.08); color: rgba(0,0,0,.65); }
+.nota-copy-btn.copied { color: #059669 !important; }
+[data-theme="dark"] .nota-copy-btn { color: rgba(255,255,255,.25); }
+[data-theme="dark"] .nota-copy-btn:hover { background: rgba(255,255,255,.08); color: rgba(255,255,255,.7); }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
 body{font-family:'DM Sans',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;font-size:15px;}
 button,input,select{font-family:inherit;}
@@ -242,6 +298,7 @@ button,input,select{font-family:inherit;}
 .auth-sep span{background:#fff;padding:0 10px;position:relative;}
 .fb-notice{background:#fffbeb;border:1px solid #fcd34d;border-radius:var(--rs);padding:11px 14px;font-size:12px;color:#92400e;margin-bottom:16px;line-height:1.7;display:none;}
 .fb-notice.show{display:block;}
+.fb-notice code{background:#fef3c7;padding:1px 4px;border-radius:3px;font-size:11px;}
 
 /* ─── APP ─── */
 .app{max-width:1100px;margin:0 auto;padding:10px;}
@@ -257,6 +314,7 @@ button,input,select{font-family:inherit;}
 .hdr-btn{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);color:#fff;border-radius:var(--rs);padding:7px 12px;font-size:13px;cursor:pointer;transition:background .15s;}
 .hdr-btn:hover{background:rgba(255,255,255,.26);}
 .hdr-btn.danger{background:rgba(220,38,38,.25);border-color:rgba(220,38,38,.5);}
+.hdr-btn.danger:hover{background:rgba(220,38,38,.45);}
 .user-menu{position:relative;}
 .user-chip{display:flex;align-items:center;gap:7px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);border-radius:30px;padding:5px 12px 5px 5px;cursor:pointer;transition:background .15s;}
 .user-chip:hover{background:rgba(255,255,255,.22);}
@@ -287,7 +345,6 @@ button,input,select{font-family:inherit;}
 .week-nav button:hover{background:var(--gray-lt);}
 .week-nav span{flex:1;text-align:center;font-size:15px;font-weight:600;}
 .cal-wrap{overflow-x:auto;}
-.cal-wrap-inner{transform-origin:top left;will-change:transform;display:inline-block;min-width:100%;}
 .cal-grid{display:grid;gap:3px;}
 .cal-head{font-size:12px;font-weight:600;color:var(--tx3);text-align:center;padding:6px 2px;}
 .cal-head.today{color:var(--blue);}
@@ -356,9 +413,18 @@ button,input,select{font-family:inherit;}
 .toast.show{opacity:1;}
 .notif-banner{background:var(--amber-lt);border:1px solid #fcd34d;border-radius:var(--rs);padding:10px 14px;font-size:13px;color:var(--amber-tx);margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
 .notif-banner button{background:var(--amber);color:#fff;border:none;border-radius:var(--rs);padding:5px 12px;font-size:12px;font-weight:700;cursor:pointer;}
-.gas-banner{background:linear-gradient(135deg,#f0fdf4,#dcfce7);border:1.5px solid #86efac;border-radius:var(--rs);padding:10px 14px;font-size:12px;color:#166534;margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+
+/* GAS Status Banner */
+.gas-banner{
+  background:linear-gradient(135deg,#f0fdf4,#dcfce7);
+  border:1.5px solid #86efac;border-radius:var(--rs);
+  padding:10px 14px;font-size:12px;color:#166534;
+  margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
 .gas-banner.error{background:linear-gradient(135deg,#fef2f2,#fee2e2);border-color:#fca5a5;color:#991b1b;}
 .gas-banner.warn{background:linear-gradient(135deg,#fffbeb,#fef3c7);border-color:#fcd34d;color:#92400e;}
+
+/* Notif log panel */
 .notif-log{background:#f8fafc;border:1px solid var(--gray-bd);border-radius:var(--rs);padding:10px 14px;font-size:12px;color:var(--tx3);max-height:160px;overflow-y:auto;font-family:'DM Mono',monospace;}
 .notif-log .nl-item{padding:3px 0;border-bottom:1px solid #eee;line-height:1.4;}
 .notif-log .nl-ok{color:var(--green-tx);}
@@ -404,6 +470,7 @@ button,input,select{font-family:inherit;}
 .ot-actions{flex-shrink:0;}
 .ot-del-btn{background:none;border:none;cursor:pointer;color:#d1d5db;font-size:14px;padding:2px 4px;transition:color .1s;}
 .ot-del-btn:hover{color:var(--red);}
+@keyframes spin{to{transform:rotate(360deg)}}
 
 /* ─── STATS STRIP ─── */
 .stats-strip{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px;padding:0 1px;}
@@ -413,103 +480,78 @@ button,input,select{font-family:inherit;}
 .sp-ok{background:#f0fdf4;color:#065f46;}
 .sp-no{background:#fef2f2;color:#991b1b;}
 .sp-pend{background:#fefce8;color:#854d0e;}
-
-/* ─── INVITATION LINK PANEL ─── */
-.invite-panel{background:linear-gradient(135deg,#f0f9ff,#e0f2fe);border:1.5px solid #7dd3fc;border-radius:var(--r);padding:18px 20px;margin-bottom:12px;}
-.invite-panel-title{font-size:14px;font-weight:700;color:#0369a1;margin-bottom:4px;display:flex;align-items:center;gap:8px;}
-.invite-panel-sub{font-size:12px;color:#0284c7;margin-bottom:14px;line-height:1.5;}
-.invite-link-row{display:flex;align-items:center;gap:8px;background:#fff;border:1.5px solid #bae6fd;border-radius:var(--rs);padding:8px 12px;margin-bottom:8px;}
-.invite-link-url{flex:1;font-family:'DM Mono',monospace;font-size:11px;color:#0369a1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.invite-link-copy{background:#0ea5e9;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;transition:background .15s;}
-.invite-link-copy:hover{background:#0284c7;}
-.invite-link-revoke{background:#fee2e2;color:#dc2626;border:none;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer;transition:background .15s;}
-.invite-link-revoke:hover{background:#fca5a5;}
-.invite-create-btn{background:linear-gradient(135deg,#0ea5e9,#0284c7);color:#fff;border:none;border-radius:var(--rs);padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:opacity .15s;}
-.invite-create-btn:hover{opacity:.9;}
-.invite-badge{display:inline-flex;align-items:center;gap:5px;background:#f0fdf4;color:#065f46;border:1px solid #86efac;border-radius:20px;padding:3px 10px;font-size:11px;font-weight:700;}
-.invite-warn{background:#fef9c3;border:1px solid #fde047;border-radius:var(--rs);padding:10px 14px;font-size:12px;color:#854d0e;margin-top:10px;line-height:1.5;}
-
-/* ─── READ-ONLY VIEW ─── */
-#readonlyScreen{
-  min-height:100vh;display:none;background:var(--bg);
+/* ─── RESPONSIVE LAYOUT ─── */
+.app{
+  max-width:1100px;margin:0 auto;padding:10px;
+  height:100vh;flex-direction:column;overflow:hidden;
 }
-.ro-header{
-  background:linear-gradient(135deg,#0f172a,#1e3a8a);
-  color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  box-shadow:0 4px 18px rgba(0,0,0,.28);
-}
-.ro-header-title{font-size:16px;font-weight:700;}
-.ro-header-sub{font-size:11px;opacity:.65;margin-top:2px;}
-.ro-badge{display:inline-flex;align-items:center;gap:5px;background:rgba(251,191,36,.15);border:1px solid rgba(251,191,36,.4);color:#fbbf24;border-radius:20px;padding:4px 12px;font-size:11px;font-weight:700;}
-.ro-body{max-width:1100px;margin:0 auto;padding:12px 10px;}
-.ro-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:60vh;gap:16px;}
-.ro-spinner{width:44px;height:44px;border:4px solid var(--blue-lt);border-top-color:var(--blue);border-radius:50%;animation:spin 0.9s linear infinite;}
-@keyframes spin{to{transform:rotate(360deg)}}
-.ro-error{text-align:center;padding:60px 20px;}
-.ro-error-icon{font-size:56px;margin-bottom:16px;}
-.ro-watermark{position:fixed;bottom:14px;right:16px;font-size:10px;color:rgba(0,0,0,.2);font-weight:600;pointer-events:none;user-select:none;}
-
-/* ─── RESPONSIVE ─── */
-.app{max-width:1100px;margin:0 auto;padding:10px;height:100vh;flex-direction:column;overflow:hidden;}
 .app-body{flex:1;overflow-y:auto;overflow-x:hidden;padding-bottom:8px;}
 .header{flex-shrink:0;border-radius:var(--r);padding:10px 14px;margin-bottom:8px;}
 .tab-bar{flex-shrink:0;display:flex;gap:6px;margin-bottom:8px;}
 .tab{flex:1;padding:8px 4px;text-align:center;font-size:13px;font-weight:500;border-radius:var(--r);border:1.5px solid var(--gray-bd);background:var(--card);color:var(--tx3);cursor:pointer;transition:all .15s;white-space:nowrap;}
+
 .cal-wrap{overflow-x:auto;overflow-y:visible;position:relative;-webkit-overflow-scrolling:touch;}
+.cal-wrap-inner{transform-origin:top left;will-change:transform;display:inline-block;min-width:100%;}
 .zoom-controls{display:flex;align-items:center;gap:2px;background:rgba(255,255,255,.95);border:1px solid var(--gray-bd);border-radius:20px;padding:3px 6px;box-shadow:0 1px 4px rgba(0,0,0,.1);}
 .zoom-btn{background:none;border:none;cursor:pointer;font-size:16px;line-height:1;padding:2px 6px;color:var(--blue);border-radius:6px;transition:background .1s;font-weight:700;user-select:none;}
 .zoom-btn:hover{background:var(--blue-lt);}
 .zoom-btn:disabled{color:#d1d5db;cursor:default;}
 .zoom-level{font-size:11px;font-weight:700;color:var(--tx3);min-width:34px;text-align:center;font-family:'DM Mono',monospace;}
+/* slot height = --slot-h controlled by applyZoom() */
+.slot-course{font-size:10px;}
+.time-lbl{font-size:8px;}
 
-@media(max-width:900px){.blocks-grid{grid-template-columns:1fr!important;}.cfg-grid{grid-template-columns:1fr!important;}}
-@media(max-width:600px){
-  .app{padding:6px;}.header{padding:9px 11px;}.header-title{font-size:14px;}.header-sub{display:none;}
-  .hdr-btn{padding:5px 8px;font-size:12px;}.tab{font-size:10px;padding:7px 2px;}.btn-row{flex-direction:column;}
-  .user-nm{display:none;}.week-nav{flex-wrap:wrap;gap:6px;}
-  .week-nav span{font-size:12px;order:-1;width:100%;text-align:center;}
-  .sync-badge{display:none;}.slot{min-height:var(--slot-h);}
-  .block-row{grid-template-columns:1fr 70px 70px auto auto;}.blocks-hdr{grid-template-columns:1fr 70px 70px auto auto;}
-  .zoom-controls{margin-left:auto;}
-  .invite-link-row{flex-direction:column;align-items:stretch;}
-  .invite-link-url{white-space:normal;word-break:break-all;}
+@media(max-width:900px){
+  .blocks-grid{grid-template-columns:1fr!important;}
+  .cfg-grid{grid-template-columns:1fr!important;}
 }
-@media(max-width:420px){.tab{font-size:9px;padding:6px 2px;}}
+@media(max-width:600px){
+  .app{padding:6px;}
+  .header{padding:9px 11px;}
+  .header-title{font-size:14px;}
+  .header-sub{display:none;}
+  .hdr-btn{padding:5px 8px;font-size:12px;}
+  .tab{font-size:10px;padding:7px 2px;}
+  .btn-row{flex-direction:column;}
+  .setup-wrap-wide .blocks-grid{grid-template-columns:1fr!important;}
+  .user-nm{display:none;}
+  .week-nav{flex-wrap:wrap;gap:6px;}
+  .week-nav span{font-size:12px;order:-1;width:100%;text-align:center;}
+  .sync-badge{display:none;}
+  .slot{min-height:var(--slot-h);}
+  .block-row{grid-template-columns:1fr 70px 70px auto auto;}
+  .blocks-hdr{grid-template-columns:1fr 70px 70px auto auto;}
+  .zoom-controls{margin-left:auto;}
+}
+@media(max-width:420px){
+  .tab{font-size:9px;padding:6px 2px;}
+}
 </style>
 </head>
 <body>
-
-<!-- ══════════════════════════════════════════
-     READ-ONLY SCREEN (vista invitado)
-══════════════════════════════════════════ -->
-<div id="readonlyScreen">
-  <div class="ro-header">
-    <div>
-      <div class="ro-header-title" id="roSchoolName">🖥️ Taller de Computación</div>
-      <div class="ro-header-sub" id="roOwnerName">Cargando...</div>
-    </div>
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <div class="ro-badge">👁️ Solo lectura</div>
-      <div style="font-size:11px;opacity:.5;color:#fff" id="roLastUpdate"></div>
-    </div>
-  </div>
-  <div class="ro-body" id="roBody">
-    <div class="ro-loading">
-      <div class="ro-spinner"></div>
-      <div style="font-size:14px;color:var(--tx3);font-weight:500">Cargando horario…</div>
-    </div>
-  </div>
-  <div class="ro-watermark">🔒 Vista de solo lectura · Taller de Computación</div>
-</div>
 
 <!-- ══════════════════════════════════════════
      PORTAL
 ══════════════════════════════════════════ -->
 <div id="portalScreen" style="display:flex">
 <style>
-#portalScreen{min-height:100vh;flex-direction:column;align-items:center;justify-content:center;background:#f8f9fc;position:relative;overflow:hidden;}
-#portalScreen::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 20% 10%, rgba(26,86,219,.06) 0%, transparent 55%),radial-gradient(ellipse at 80% 90%, rgba(5,150,105,.05) 0%, transparent 55%);pointer-events:none;}
-.portal-card{position:relative;z-index:2;background:#fff;border:1px solid #e5e7eb;border-radius:20px;padding:44px 40px 36px;width:100%;max-width:380px;box-shadow:0 4px 32px rgba(0,0,0,.07);animation:portalIn .4s cubic-bezier(.34,1.4,.64,1) both;text-align:center;}
+#portalScreen{
+  min-height:100vh;flex-direction:column;align-items:center;justify-content:center;
+  background:#f8f9fc;position:relative;overflow:hidden;
+}
+#portalScreen::before{
+  content:'';position:absolute;inset:0;
+  background:
+    radial-gradient(ellipse at 20% 10%, rgba(26,86,219,.06) 0%, transparent 55%),
+    radial-gradient(ellipse at 80% 90%, rgba(5,150,105,.05) 0%, transparent 55%);
+  pointer-events:none;
+}
+.portal-card{
+  position:relative;z-index:2;background:#fff;border:1px solid #e5e7eb;border-radius:20px;
+  padding:44px 40px 36px;width:100%;max-width:380px;
+  box-shadow:0 4px 32px rgba(0,0,0,.07);
+  animation:portalIn .4s cubic-bezier(.34,1.4,.64,1) both;text-align:center;
+}
 @keyframes portalIn{from{opacity:0;transform:translateY(18px) scale(.97)}to{opacity:1;transform:none}}
 .portal-icon{width:60px;height:60px;border-radius:16px;background:linear-gradient(135deg,#1a56db,#1d8cf8);display:inline-flex;align-items:center;justify-content:center;font-size:28px;margin-bottom:20px;box-shadow:0 6px 20px rgba(26,86,219,.28);}
 .portal-title{font-size:20px;font-weight:700;color:#111827;letter-spacing:-.02em;margin-bottom:6px;}
@@ -538,24 +580,39 @@ button,input,select{font-family:inherit;}
       <h1>Taller de Computación</h1>
       <p>Gestión de laboratorio escolar</p>
     </div>
-    <div class="fb-notice" id="fbNotice">⚠️ <b>Firebase no configurado.</b><br>Por ahora puedes usar <b>Continuar sin cuenta</b>.</div>
+    <div class="fb-notice" id="fbNotice">
+      ⚠️ <b>Firebase no configurado.</b><br>
+      Por ahora puedes usar <b>Continuar sin cuenta</b> (solo guarda localmente).
+    </div>
     <div class="auth-tabs">
       <div class="auth-tab active" id="tabLogin" onclick="switchTab('login')">Iniciar sesión</div>
       <div class="auth-tab" id="tabReg" onclick="switchTab('reg')">Crear cuenta</div>
     </div>
     <div class="auth-err" id="authErr"></div>
     <div id="panelLogin">
-      <div class="fr"><label>Correo electrónico</label><input class="inp" id="lEmail" type="email" placeholder="tucorreo@gmail.com" autocomplete="email"/></div>
-      <div class="fr"><label>Contraseña</label><input class="inp" id="lPass" type="password" placeholder="••••••••" autocomplete="current-password"/></div>
+      <div class="fr"><label>Correo electrónico</label>
+        <input class="inp" id="lEmail" type="email" placeholder="tucorreo@gmail.com" autocomplete="email"/>
+      </div>
+      <div class="fr"><label>Contraseña</label>
+        <input class="inp" id="lPass" type="password" placeholder="••••••••" autocomplete="current-password"/>
+      </div>
       <button class="btn-auth" onclick="doLogin()">Entrar →</button>
       <div class="auth-sep"><span>o</span></div>
       <button class="btn-auth ghost" onclick="doGuest()">Continuar sin cuenta (local)</button>
     </div>
     <div id="panelReg" style="display:none">
-      <div class="fr"><label>Nombre completo</label><input class="inp" id="rName" type="text" placeholder="Ej: María González"/></div>
-      <div class="fr"><label>Correo electrónico</label><input class="inp" id="rEmail" type="email" placeholder="tucorreo@gmail.com" autocomplete="email"/></div>
-      <div class="fr"><label>Contraseña (mín. 6 caracteres)</label><input class="inp" id="rPass" type="password" placeholder="••••••••" autocomplete="new-password"/></div>
-      <div class="fr"><label>Confirmar contraseña</label><input class="inp" id="rPass2" type="password" placeholder="••••••••"/></div>
+      <div class="fr"><label>Nombre completo</label>
+        <input class="inp" id="rName" type="text" placeholder="Ej: María González"/>
+      </div>
+      <div class="fr"><label>Correo electrónico</label>
+        <input class="inp" id="rEmail" type="email" placeholder="tucorreo@gmail.com" autocomplete="email"/>
+      </div>
+      <div class="fr"><label>Contraseña (mín. 6 caracteres)</label>
+        <input class="inp" id="rPass" type="password" placeholder="••••••••" autocomplete="new-password"/>
+      </div>
+      <div class="fr"><label>Confirmar contraseña</label>
+        <input class="inp" id="rPass2" type="password" placeholder="••••••••"/>
+      </div>
       <button class="btn-auth" onclick="doRegister()">Crear cuenta ✓</button>
       <div class="auth-sep"><span>o</span></div>
       <button class="btn-auth ghost" onclick="doGuest()">Continuar sin cuenta (local)</button>
@@ -569,32 +626,25 @@ button,input,select{font-family:inherit;}
     <div id="mainView" style="display:none;"></div>
     <div id="configView" style="display:none;"></div>
   </div>
-  <!-- Modal agendar -->
   <div class="modal-bg" id="bookModal">
     <div class="modal">
       <h3 id="bookTitle">Agendar clase</h3>
-      <div class="fr"><label>Curso / Asignatura</label><input class="inp" id="bCourse" placeholder="Ej: 5°A — Tecnología"/></div>
+      <div class="fr"><label>Curso / Asignatura</label>
+        <input class="inp" id="bCourse" placeholder="Ej: 5°A — Tecnología" />
+      </div>
       <div class="fr"><label>Nivel</label>
         <select class="inp" id="bLevel">
           <option value="basica">Educación Básica</option>
           <option value="media">Educación Media</option>
         </select>
       </div>
-      <div class="fr"><label>Profesor a cargo</label><input class="inp" id="bTeacher" placeholder="Nombre del profesor (opcional)"/></div>
+      <div class="fr"><label>Profesor a cargo</label>
+        <input class="inp" id="bTeacher" placeholder="Nombre del profesor (opcional)"/>
+      </div>
       <div class="btn-row">
         <button class="btn-ghost" style="flex:1" onclick="closeBook()">Cancelar</button>
         <button id="bDeleteBtn" class="btn" style="flex:0 0 auto;background:#fee2e2;color:#991b1b;border:none;padding:10px 14px;display:none" onclick="deleteFromModal()">🗑️</button>
         <button class="btn btn-blue" id="bSaveBtn" style="flex:1" onclick="saveBook()">Agendar ✓</button>
-      </div>
-    </div>
-  </div>
-  <!-- Modal invitación -->
-  <div class="modal-bg" id="inviteModal">
-    <div class="modal" style="max-width:480px">
-      <h3>🔗 Link de Invitación</h3>
-      <div id="inviteModalBody"></div>
-      <div class="btn-row" style="margin-top:16px;justify-content:flex-end">
-        <button class="btn-ghost" onclick="closeInviteModal()">Cerrar</button>
       </div>
     </div>
   </div>
@@ -604,165 +654,83 @@ button,input,select{font-family:inherit;}
 
 <script>
 // ══════════════════════════════════════════
-// CONSTANTES
+// CONSTANTES FIJAS — GAS URL fijado permanentemente
 // ══════════════════════════════════════════
 const FIXED_GAS_URL = 'https://script.google.com/macros/s/AKfycbznQRLWH78spmEY0O0xAYGdDiAD2pn8YpitxsNeuv-crWGYTpfCFcEN2GMA7kN1GsRb/exec';
-const EJS = { publicKey:'9IkGVkX0OIP3UILkN', serviceId:'service_7gr4ldl', templateId:'template_8qka8g4' };
 
+// EmailJS config
+const EJS = {
+  publicKey:  '9IkGVkX0OIP3UILkN',
+  serviceId:  'service_7gr4ldl',
+  templateId: 'template_8qka8g4'
+};
+
+// ══════════════════════════════════════════
+// GLOBALS
+// ══════════════════════════════════════════
 window._appCfg  = null;
 window._appData = { bookings:{}, tickets:{}, notified:{}, notes:{}, ots:{} };
 window._currentUser = null;
 window._lastSave    = 0;
 window._guestMode   = false;
 window._appMounted  = null;
-window._isReadOnly  = false; // modo invitado solo lectura
-window._roData      = null;  // datos del propietario (modo RO)
 
 const LS  = k => { try{ return localStorage.getItem('tc3_'+k); }catch(e){ return null; } };
 const LSS = (k,v) => { try{ localStorage.setItem('tc3_'+k, typeof v==='string'?v:JSON.stringify(v)); }catch(e){} };
 
+// ══════════════════════════════════════════
+// PROTECCIÓN CONTRA PÉRDIDA DE DATOS EN MÚLTIPLES DISPOSITIVOS
+// ══════════════════════════════════════════
+// Antes de guardar en la nube, se combinan los datos remotos con los locales
+// clave por clave, en vez de reemplazar todo el documento entero.
+// Además se llevan "tumbas" (deletedKeys) de qué se eliminó localmente,
+// para que una eliminación hecha en un dispositivo no reaparezca por venir
+// de otro dispositivo que todavía tenía esa clave.
+function loadDeletedKeys(){
+  try{
+    const raw = localStorage.getItem('tc3_deleted');
+    if(raw) return JSON.parse(raw);
+  }catch(e){}
+  return { bookings:{}, tickets:{}, notes:{}, ots:{} };
+}
+window._deletedKeys = loadDeletedKeys();
+function saveDeletedKeysToLS(){
+  try{ localStorage.setItem('tc3_deleted', JSON.stringify(window._deletedKeys)); }catch(e){}
+}
+function markDeleted(kind, key){
+  if(!window._deletedKeys[kind]) window._deletedKeys[kind]={};
+  window._deletedKeys[kind][key]=Date.now();
+  saveDeletedKeysToLS();
+}
+function mergeCollection(kind, localObj, remoteObj){
+  const merged = Object.assign({}, remoteObj||{}, localObj||{});
+  const deletedMap = window._deletedKeys[kind] || {};
+  const now = Date.now();
+  const SEVEN_DAYS = 7*24*60*60*1000;
+  Object.keys(deletedMap).forEach(k=>{
+    if(now - deletedMap[k] < SEVEN_DAYS){
+      delete merged[k];
+    } else {
+      delete deletedMap[k]; // vencida, ya no hace falta recordarla
+    }
+  });
+  return merged;
+}
+
+// Log de notificaciones
 window._notifLog = [];
 function addNotifLog(msg, type='ok'){
+  // type: 'ok' | 'err' | 'warn'
   const ts = new Date().toLocaleTimeString('es-CL');
   window._notifLog.unshift({ msg, type, ts });
   if(window._notifLog.length > 50) window._notifLog.pop();
   const nl = document.getElementById('notifLogPanel');
   if(nl) renderNotifLog();
+  // También a consola
+  if(type==='err') console.error('[Notif]', msg);
+  else if(type==='warn') console.warn('[Notif]', msg);
+  else console.log('[Notif]', msg);
 }
-
-// ══════════════════════════════════════════
-// DETECCIÓN DE TOKEN EN URL
-// ══════════════════════════════════════════
-(function detectInviteToken(){
-  const params = new URLSearchParams(window.location.search);
-  const token  = params.get('inv') || params.get('invite');
-  if(token) {
-    window._inviteToken = token;
-    // Ocultar todo, mostrar pantalla RO
-    document.getElementById('portalScreen').style.display = 'none';
-    document.getElementById('authScreen').style.display   = 'none';
-    document.getElementById('app').style.display          = 'none';
-    document.getElementById('readonlyScreen').style.display = 'block';
-    // Esperar a que Firebase esté listo y cargar datos
-    waitForFirebaseAndLoad(token);
-  }
-})();
-
-function waitForFirebaseAndLoad(token, attempts=0){
-  if(window._fb && window._fb.db){
-    loadReadOnlyView(token);
-  } else if(attempts < 20){
-    setTimeout(() => waitForFirebaseAndLoad(token, attempts+1), 400);
-  } else {
-    showROError('No se pudo conectar con la base de datos. Verifica tu conexión.');
-  }
-}
-
-async function loadReadOnlyView(token){
-  try {
-    const d = await window.loadInviteData(token);
-    if(!d){
-      showROError('Este link de invitación no existe o fue revocado por el administrador.');
-      return;
-    }
-    window._isReadOnly = true;
-    window._roData = d;
-    // Actualizar encabezado
-    document.getElementById('roSchoolName').textContent = '🖥️ ' + (d.cfg?.schoolName || d.schoolName || 'Taller de Computación');
-    document.getElementById('roOwnerName').textContent  = 'Encargado: ' + d.ownerName;
-    document.getElementById('roLastUpdate').textContent = 'Actualizado: ' + new Date().toLocaleTimeString('es-CL');
-    // Inicializar cfg y data como el propietario
-    cfg  = d.cfg;
-    data = { bookings: d.bookings, tickets: d.tickets, notified:{}, notes:{}, ots:{} };
-    renderReadOnlyMain();
-  } catch(e){
-    showROError('Error al cargar los datos. Por favor, solicita un nuevo link al administrador.');
-    console.error(e);
-  }
-}
-
-function showROError(msg){
-  document.getElementById('roBody').innerHTML = `
-    <div class="ro-error">
-      <div class="ro-error-icon">🔒</div>
-      <div style="font-size:17px;font-weight:700;color:var(--tx2);margin-bottom:8px">Link no válido</div>
-      <div style="font-size:13px;color:var(--tx3);max-width:320px;margin:0 auto;line-height:1.6">${msg}</div>
-    </div>`;
-}
-
-function renderReadOnlyMain(){
-  const body = document.getElementById('roBody');
-  if(!cfg){ showROError('El propietario no tiene configuración guardada.'); return; }
-  const dates = getWeekDates(ui.weekOffset);
-  const f=dates[0], l=dates[4];
-  const wl = `${f.getDate()}/${f.getMonth()+1} — ${l.getDate()}/${l.getMonth()+1}/${l.getFullYear()}`;
-
-  body.innerHTML = `
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;background:#fffbeb;border:1px solid #fde047;border-radius:var(--rs);padding:10px 14px;">
-      <span style="font-size:16px">👁️</span>
-      <span style="font-size:12px;color:#854d0e;line-height:1.4"><b>Modo solo lectura.</b> Puedes ver el horario y la asistencia, pero no puedes hacer cambios.</span>
-    </div>
-
-    <div class="tab-bar" style="background:var(--bg)">
-      <div class="tab ${ui.level==='basica'?'ab':''}" onclick="roSetLevel('basica')">📘 Básica</div>
-      <div class="tab ${ui.level==='media'?'am':''}" onclick="roSetLevel('media')">📗 Media</div>
-      <div class="tab ${ui.level==='todos'?'at':''}" onclick="roSetLevel('todos')">📋 Semana</div>
-    </div>
-
-    ${ui.level==='todos' ? '<div id="roSemanaView"></div>' : `
-    <div class="legend">
-      <div class="leg"><div class="ldot-sq" style="background:var(--slot);border:1.5px solid var(--slot-bd)"></div>Disponible</div>
-      <div class="leg"><div class="ldot" style="background:#1a56db"></div>Básica</div>
-      <div class="leg"><div class="ldot" style="background:#059669"></div>Media</div>
-    </div>
-    <div class="card" style="padding:10px 12px">
-      <div class="week-nav">
-        <button onclick="roChangeWeek(-1)">← Anterior</button>
-        <span>${wl}</span>
-        <button onclick="roChangeWeek(0)" style="font-size:11px;padding:5px 10px;background:var(--blue-lt);color:var(--blue-tx);border-color:#93c5fd">Hoy</button>
-        <button onclick="roChangeWeek(1)">Siguiente →</button>
-        <div class="zoom-controls">
-          <button class="zoom-btn" data-dir="out" onclick="zoomOut()" title="Reducir">−</button>
-          <span class="zoom-level">${Math.round((ZOOM_HEIGHTS[ui.calZoom-1]/62)*100)}%</span>
-          <button class="zoom-btn" data-dir="in" onclick="zoomIn()" title="Ampliar">+</button>
-        </div>
-      </div>
-      <div class="cal-wrap">
-        <div id="calGridWrap" class="cal-wrap-inner">
-          <div class="cal-grid" id="calGrid" style="grid-template-columns:62px repeat(5,1fr)"></div>
-        </div>
-      </div>
-    </div>
-    <div class="card" id="todayCard"></div>
-    `}`;
-
-  if(ui.level==='todos'){
-    const datesWE = getWeekendDates(ui.weekOffset);
-    renderSemanaView(dates, datesWE);
-    // Ocultar botones de edición en vista semana
-    document.querySelectorAll('.tbtn').forEach(b => b.style.display='none');
-  } else {
-    renderGrid(dates);
-    renderToday(dates);
-    applyZoom();
-    // Quitar interactividad en modo RO: no editar
-    document.querySelectorAll('.slot.can-click').forEach(s => {
-      s.classList.remove('can-click');
-      s.style.cursor = 'default';
-      s.onclick = null;
-    });
-    document.querySelectorAll('.slot.sb, .slot.sm').forEach(s => {
-      s.onclick = null;
-      s.style.cursor = 'default';
-    });
-    document.querySelectorAll('.dup-btn').forEach(b => b.remove());
-    document.querySelectorAll('.tbtn').forEach(b => b.disabled = true);
-    document.querySelectorAll('.slot-plus').forEach(el => el.innerHTML = '');
-  }
-}
-
-function roSetLevel(l){ ui.level=l; renderReadOnlyMain(); }
-function roChangeWeek(d){ if(d===0){ui.weekOffset=0;}else{ui.weekOffset+=d;} renderReadOnlyMain(); }
 
 // ══════════════════════════════════════════
 // DEFAULTS
@@ -791,44 +759,77 @@ const DEF_M=[
   {label:'Bloque 7',start:'14:25',end:'15:15',isBreak:false},
 ];
 
+// ══════════════════════════════════════════
+// STATE
+// ══════════════════════════════════════════
 let cfg  = null;
 let data = window._appData;
 let ui   = { level:'basica', weekOffset:0, pendingSlot:null, calZoom:3, weLvl:'basica' };
 let ejsReady = false;
-let GAS_URL  = FIXED_GAS_URL;
 
+// GAS_URL: siempre usa la URL fija, ignora localStorage para no haber conflictos
+let GAS_URL = FIXED_GAS_URL;
+
+// Zoom levels — alturas de slot en px (zoom vertical puro)
 const ZOOM_HEIGHTS = [38, 50, 62, 78, 96];
 
 function applyZoom(){
   const slotH = ZOOM_HEIGHTS[ui.calZoom - 1];
   document.documentElement.style.setProperty('--slot-h', slotH + 'px');
+  ['calGridWrap','calGridWEWrap'].forEach(id => {
+    const inner = document.getElementById(id);
+    if(!inner) return;
+    inner.style.transform = '';
+    inner.style.width = '';
+    inner.style.height = '';
+    const outer = inner.parentElement;
+    if(outer){ outer.style.height = ''; outer.style.overflowX = 'auto'; }
+  });
   const pct = Math.round((slotH / 62) * 100);
-  document.querySelectorAll('.zoom-level').forEach(el => { el.textContent = `${pct}%`; });
+  document.querySelectorAll('.zoom-level').forEach(el => {
+    el.textContent = `${pct}%`;
+  });
   document.querySelectorAll('.zoom-btn[data-dir="in"]').forEach(b  => b.disabled = ui.calZoom >= 5);
   document.querySelectorAll('.zoom-btn[data-dir="out"]').forEach(b => b.disabled = ui.calZoom <= 1);
   try{ localStorage.setItem('tc3_zoom', ui.calZoom); }catch(e){}
 }
+
 function zoomIn()  { if(ui.calZoom < 5){ ui.calZoom++; applyZoom(); } }
 function zoomOut() { if(ui.calZoom > 1){ ui.calZoom--; applyZoom(); } }
 
 function initPinch(){
   let _lastDist = null;
   document.addEventListener('touchstart', e => {
-    if(e.touches.length === 2) _lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    if(e.touches.length === 2){
+      _lastDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+    }
   }, {passive:true});
   document.addEventListener('touchmove', e => {
     if(e.touches.length !== 2 || _lastDist === null) return;
-    const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    const dist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
     const delta = dist - _lastDist;
-    if(Math.abs(delta) > 18){ if(delta > 0) zoomIn(); else zoomOut(); _lastDist = dist; }
+    if(Math.abs(delta) > 18){
+      if(delta > 0) zoomIn(); else zoomOut();
+      _lastDist = dist;
+    }
   }, {passive:true});
   document.addEventListener('touchend', () => { _lastDist = null; }, {passive:true});
-  try{ const saved = parseInt(localStorage.getItem('tc3_zoom')); if(saved >= 1 && saved <= 5) ui.calZoom = saved; }catch(e){}
+  try{
+    const saved = parseInt(localStorage.getItem('tc3_zoom'));
+    if(saved >= 1 && saved <= 5) ui.calZoom = saved;
+  }catch(e){}
 }
 window.addEventListener('load', initPinch);
 
 function loadAll(){
   try{ cfg=window._appCfg||JSON.parse(LS('cfg')); window._appCfg=cfg; }catch(e){ cfg=null; }
+  // Asegurar correo por defecto si no está configurado
   if(cfg && !cfg.email){ cfg.email='byron.suazo@colegiomariagriseldavalle.cl'; }
   try{ data.bookings=window._appData.bookings||JSON.parse(LS('bookings')||'{}'); }catch(e){}
   try{ data.tickets =window._appData.tickets ||JSON.parse(LS('tickets') ||'{}'); }catch(e){}
@@ -837,8 +838,11 @@ function loadAll(){
   try{ data.ots     =window._appData.ots     ||JSON.parse(LS('ots')     ||'{}'); }catch(e){}
 }
 function saveData(){
-  LSS('bookings',data.bookings); LSS('tickets',data.tickets); LSS('notified',data.notified);
-  LSS('notes',data.notes); LSS('ots',data.ots);
+  LSS('bookings',data.bookings);
+  LSS('tickets', data.tickets);
+  LSS('notified',data.notified);
+  LSS('notes',data.notes);
+  LSS('ots',data.ots);
   cloudSave();
 }
 function saveCfg(){ window._appCfg=cfg; LSS('cfg',cfg); cloudSave(); }
@@ -850,6 +854,27 @@ function cloudSave(){
   clearTimeout(_saveTimer);
   _saveTimer=setTimeout(async()=>{
     try{
+      // ── Fusión segura: traer lo más reciente de la nube y combinarlo ──
+      // con los cambios locales ANTES de sobrescribir el documento completo.
+      // Esto evita que una pestaña/dispositivo con datos desactualizados
+      // borre lo que se agregó desde otro dispositivo.
+      if(window._fb && window._fb.db && window._fb.fns && window._currentUser){
+        try{
+          const ref = window._fb.fns.doc(window._fb.db, 'users', window._currentUser.uid, 'data', 'main');
+          const snap = await window._fb.fns.getDoc(ref);
+          const remote = (snap && snap.exists()) ? snap.data() : {};
+          data.bookings = mergeCollection('bookings', data.bookings, remote.bookings);
+          data.tickets  = mergeCollection('tickets',  data.tickets,  remote.tickets);
+          data.notes    = mergeCollection('notes',    data.notes,    remote.notes);
+          data.ots      = mergeCollection('ots',      data.ots,      remote.ots);
+          LSS('bookings', data.bookings);
+          LSS('tickets',  data.tickets);
+          LSS('notes',    data.notes);
+          LSS('ots',      data.ots);
+        }catch(mergeErr){
+          console.warn('No se pudo fusionar con la nube antes de guardar (se guardará solo lo local):', mergeErr);
+        }
+      }
       window._appData=data; window._appCfg=cfg;
       window._lastSave=Date.now();
       if(window.saveToCloud) await window.saveToCloud(window._currentUser.uid);
@@ -867,9 +892,18 @@ function setSyncStatus(s){
 // ══════════════════════════════════════════
 // PORTAL NAVIGATION
 // ══════════════════════════════════════════
-function portalGoApp(){ document.getElementById('portalScreen').style.display='none'; window.showAuthScreen(); }
-function portalGuestMode(){ document.getElementById('portalScreen').style.display='none'; doGuest(); }
+function portalGoApp(){
+  document.getElementById('portalScreen').style.display='none';
+  window.showAuthScreen();
+}
+function portalGuestMode(){
+  document.getElementById('portalScreen').style.display='none';
+  doGuest();
+}
 
+// ══════════════════════════════════════════
+// AUTH UI
+// ══════════════════════════════════════════
 function switchTab(t){
   document.getElementById('tabLogin')?.classList.toggle('active',t==='login');
   document.getElementById('tabReg')?.classList.toggle('active',t==='reg');
@@ -899,16 +933,19 @@ window.showApp=function(){
     renderSetup();
   }
   window._appMounted=renderMain;
-  initEmailJS(() => { startNotifEngine(); });
+  // Inicializar EmailJS primero, luego arrancar el motor de notificaciones
+  initEmailJS(() => {
+    startNotifEngine();
+  });
   setInterval(()=>{ if(!window._guestMode) cloudSave(); },120000);
   requestNotifPermission();
+  // Sincronizar GAS con los bookings actuales al iniciar
   setTimeout(() => syncToGAS(), 3000);
 };
 
 window.addEventListener('load',()=>{
   setTimeout(()=>{
-    // Solo mostrar portal si no hay token de invitación y no hay usuario
-    if(!window._inviteToken && !window._currentUser && !window._guestMode){
+    if(!window._currentUser && !window._guestMode){
       document.getElementById('portalScreen').style.display='flex';
     }
   },2500);
@@ -930,8 +967,9 @@ async function doLogin(){
   const pass =document.getElementById('lPass').value;
   if(!email||!pass){ authErr('Ingresa tu correo y contraseña.'); return; }
   if(!window._fbReady){ authErr('Firebase no está configurado. Usa "Continuar sin cuenta".'); return; }
-  try{ await window._fb.fns.signInWithEmailAndPassword(window._fb.auth,email,pass); }
-  catch(e){ authErr(FB_ERR[e.code]||`Error: ${e.message}`); }
+  try{
+    await window._fb.fns.signInWithEmailAndPassword(window._fb.auth,email,pass);
+  }catch(e){ authErr(FB_ERR[e.code]||`Error: ${e.message}`); }
 }
 async function doRegister(){
   document.getElementById('authErr').classList.remove('show');
@@ -942,13 +980,16 @@ async function doRegister(){
   if(!name||!email||!pass){ authErr('Completa todos los campos.'); return; }
   if(pass.length<6){ authErr('Contraseña mínimo 6 caracteres.'); return; }
   if(pass!==pass2){ authErr('Las contraseñas no coinciden.'); return; }
-  if(!window._fbReady){ authErr('Firebase no configurado.'); return; }
+  if(!window._fbReady){ authErr('Firebase no configurado. Usa "Continuar sin cuenta".'); return; }
   try{
     const cred=await window._fb.fns.createUserWithEmailAndPassword(window._fb.auth,email,pass);
     await window._fb.fns.updateProfile(cred.user,{displayName:name});
   }catch(e){ authErr(FB_ERR[e.code]||`Error: ${e.message}`); }
 }
-function doGuest(){ window._guestMode=true; window._currentUser=null; window.showApp(); }
+function doGuest(){
+  window._guestMode=true; window._currentUser=null;
+  window.showApp();
+}
 async function doLogout(){
   if(window._guestMode){ window._guestMode=false; window.showAuthScreen(); return; }
   try{
@@ -962,6 +1003,7 @@ async function doLogout(){
 // UTILS
 // ══════════════════════════════════════════
 const DAYS=['Lun','Mar','Mié','Jue','Vie'];
+
 function toAmPm(t){
   if(!t||typeof t!=='string') return t||'';
   const [hh,mm]=t.split(':').map(Number);
@@ -969,7 +1011,9 @@ function toAmPm(t){
   const h=hh===0?12:hh>12?hh-12:hh;
   return `${h}:${String(mm).padStart(2,'0')} ${p}`;
 }
-function dStr(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function dStr(d){
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
 function isToday(d){ return dStr(d)===dStr(new Date()); }
 function getWeekDates(off){
   const n=new Date(),dy=n.getDay(),diff=dy===0?-6:1-dy;
@@ -997,6 +1041,7 @@ function showToast(msg,dur=2500){
   setTimeout(()=>t.classList.remove('show'),dur);
 }
 function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
 function getUserInitials(){
   if(window._guestMode) return '?';
   const u=window._currentUser; if(!u) return '?';
@@ -1006,99 +1051,6 @@ function getUserLabel(){
   if(window._guestMode) return 'Modo local';
   const u=window._currentUser; if(!u) return '';
   return u.displayName||u.email;
-}
-
-// ══════════════════════════════════════════
-// INVITATION LINK MODAL
-// ══════════════════════════════════════════
-async function openInviteModal(){
-  const uid = window._currentUser?.uid;
-  const modal = document.getElementById('inviteModal');
-  const body  = document.getElementById('inviteModalBody');
-  modal.classList.add('open');
-
-  if(!uid || !window._fbReady){
-    body.innerHTML = `<div class="invite-warn">⚠️ Debes tener sesión iniciada con cuenta para crear links de invitación. El modo local no soporta esta función.</div>`;
-    return;
-  }
-
-  body.innerHTML = `<div style="text-align:center;padding:20px;color:var(--tx3);font-size:13px">Cargando links…</div>`;
-
-  const tokens = await window.getInviteLinks(uid);
-  const baseUrl = window.location.origin + window.location.pathname;
-
-  let html = `
-    <div style="background:#f0f9ff;border:1px solid #7dd3fc;border-radius:var(--rs);padding:12px 14px;font-size:12px;color:#0369a1;line-height:1.6;margin-bottom:16px">
-      🔗 <b>¿Cómo funciona?</b><br>
-      Genera un link único y compártelo. Quien lo abra podrá ver el horario de Básica y Media en <b>modo solo lectura</b>, sin poder editar ni eliminar nada.<br>
-      <span style="opacity:.7;font-size:11px;margin-top:3px;display:block">Puedes revocar el link en cualquier momento.</span>
-    </div>`;
-
-  if(tokens.length === 0){
-    html += `<div style="text-align:center;padding:16px 0;color:var(--tx3);font-size:13px;margin-bottom:12px">Sin links activos todavía.</div>`;
-  } else {
-    html += `<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Links activos (${tokens.length})</div>`;
-    tokens.forEach(token => {
-      const fullUrl = `${baseUrl}?inv=${token}`;
-      html += `<div class="invite-link-row" id="irow_${token}">
-        <div class="invite-link-url" title="${fullUrl}">${fullUrl}</div>
-        <button class="invite-link-copy" onclick="copyInviteLink('${fullUrl}')">📋 Copiar</button>
-        <button class="invite-link-revoke" onclick="revokeLink('${token}')" title="Revocar acceso">🚫</button>
-      </div>`;
-    });
-  }
-
-  html += `
-    <button class="invite-create-btn" onclick="generateNewLink()">
-      ✨ Generar nuevo link
-    </button>
-    <div class="invite-warn" style="margin-top:12px">
-      ⚠️ Cualquiera con el link puede ver tu horario. No compartas con personas no autorizadas.
-    </div>`;
-
-  body.innerHTML = html;
-}
-
-function closeInviteModal(){
-  document.getElementById('inviteModal').classList.remove('open');
-}
-
-function copyInviteLink(url){
-  navigator.clipboard.writeText(url).then(()=>{
-    showToast('✅ Link copiado al portapapeles', 3000);
-  }).catch(()=>{
-    // Fallback
-    const ta = document.createElement('textarea');
-    ta.value = url; document.body.appendChild(ta);
-    ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
-    showToast('✅ Link copiado', 2500);
-  });
-}
-
-async function generateNewLink(){
-  const uid = window._currentUser?.uid;
-  if(!uid){ showToast('Debes iniciar sesión'); return; }
-  const btn = document.querySelector('.invite-create-btn');
-  if(btn){ btn.textContent = '⏳ Generando…'; btn.disabled = true; }
-  const token = await window.createInviteLink(uid);
-  if(token){
-    showToast('✅ Link creado', 3000);
-    await openInviteModal(); // refrescar modal
-  } else {
-    showToast('❌ Error al crear el link', 3000);
-    if(btn){ btn.textContent = '✨ Generar nuevo link'; btn.disabled = false; }
-  }
-}
-
-async function revokeLink(token){
-  if(!confirm('¿Revocar este link? Las personas que lo tengan ya no podrán ver el horario.')) return;
-  const uid = window._currentUser?.uid;
-  if(!uid) return;
-  const row = document.getElementById(`irow_${token}`);
-  if(row){ row.style.opacity='.4'; row.style.pointerEvents='none'; }
-  await window.revokeInviteLink(uid, token);
-  showToast('🚫 Link revocado', 2500);
-  await openInviteModal();
 }
 
 // ══════════════════════════════════════════
@@ -1144,7 +1096,7 @@ function renderSetup(){
   } else if(ss===1){
     v.innerHTML=`<div class="setup-wrap-wide"><div class="card">
       <div class="steps"><div class="stp done">1. Establecimiento</div><div class="stp act">2. Horarios</div><div class="stp">3. Notificaciones</div></div>
-      <p style="font-size:13px;color:var(--tx3);margin-bottom:14px">Edita los bloques horarios.</p>
+      <p style="font-size:13px;color:var(--tx3);margin-bottom:14px">Edita los bloques horarios. Usa ☕ para marcar recreos/almuerzos.</p>
       <div class="blocks-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
         <div>
           <div class="cfg-title" style="color:var(--blue-tx);margin-top:0">📘 Educación Básica</div>
@@ -1166,12 +1118,15 @@ function renderSetup(){
   } else {
     v.innerHTML=`<div class="setup-wrap"><div class="card">
       <div class="steps"><div class="stp done">1. Establecimiento</div><div class="stp done">2. Horarios</div><div class="stp act">3. Notificaciones</div></div>
-      <div class="fr"><label>Tu correo para los recordatorios</label><input class="inp" id="s_email" type="email" value="${esc(sd.email)}"/></div>
+      <div class="fr"><label>Tu correo para los recordatorios</label>
+        <input class="inp" id="s_email" type="email" placeholder="tucorreo@gmail.com" value="${esc(sd.email)}"/>
+      </div>
       <div class="fr"><label>⏰ Aviso anticipado</label>
         <select class="inp" id="s_mins">
-          <option value="0" ${sd.minutes===0?'selected':''}>Solo aviso de 1 min</option>
-          ${[5,10,15,20,30].map(n=>`<option value="${n}" ${n===sd.minutes?'selected':''}>${n} minutos antes</option>`).join('')}
+          <option value="0" ${sd.minutes===0?'selected':''}>Solo aviso de 1 min (abrir sala)</option>
+          ${[5,10,15,20,30].map(n=>`<option value="${n}" ${n===sd.minutes?'selected':''}>${n} minutos antes + 1 min</option>`).join('')}
         </select>
+        <div style="font-size:11px;color:var(--tx3);margin-top:5px">✉️ Siempre recibirás un correo <b>1 minuto antes</b> para abrir el taller.</div>
       </div>
       <div class="btn-row" style="justify-content:space-between;margin-top:16px">
         <button class="btn-ghost" onclick="ss=1;renderSetup()">← Atrás</button>
@@ -1180,6 +1135,7 @@ function renderSetup(){
     </div></div>`;
   }
 }
+
 function renderSBlocks(level){
   const arr=level==='basica'?sd.blocksBasica:sd.blocksMedia;
   const cid=level==='basica'?'s_bb':'s_bm';
@@ -1189,9 +1145,9 @@ function renderSBlocks(level){
     <div class="block-row ${b.isBreak?'brk-row':''}">
       <input class="inp-sm" value="${esc(b.label)}" onchange="sd.${key}[${i}].label=this.value"/>
       <input class="inp-sm" type="time" value="${b.start}" onchange="sd.${key}[${i}].start=this.value"/>
-      <input class="inp-sm" type="time" value="${b.end}" onchange="sd.${key}[${i}].end=this.value"/>
+      <input class="inp-sm" type="time" value="${b.end}"   onchange="sd.${key}[${i}].end=this.value"/>
       <button class="icon-btn" onclick="toggleSBreak('${level}',${i})">${b.isBreak?'🌿':'☕'}</button>
-      <button class="del-btn" onclick="delSBlock('${level}',${i})">✕</button>
+      <button class="del-btn"  onclick="delSBlock('${level}',${i})">✕</button>
     </div>`).join('');
 }
 function toggleSBreak(lv,i){ const a=lv==='basica'?sd.blocksBasica:sd.blocksMedia; a[i].isBreak=!a[i].isBreak; renderSBlocks(lv); }
@@ -1202,12 +1158,14 @@ function sNext(step){
     sd.schoolName=document.getElementById('s_school').value.trim();
     if(!sd.schoolName){ showToast('Ingresa el nombre del establecimiento'); return; }
     ss=1; renderSetup();
-  } else if(step===1){ ss=2; renderSetup();
+  } else if(step===1){
+    ss=2; renderSetup();
   } else {
     sd.email=document.getElementById('s_email').value.trim();
     sd.minutes=parseInt(document.getElementById('s_mins').value);
     if(!sd.email){ showToast('Ingresa un correo válido'); return; }
-    cfg={schoolName:sd.schoolName,email:sd.email,minutes:sd.minutes,blocksBasica:sd.blocksBasica,blocksMedia:sd.blocksMedia};
+    cfg={schoolName:sd.schoolName,email:sd.email,minutes:sd.minutes,
+         blocksBasica:sd.blocksBasica,blocksMedia:sd.blocksMedia};
     saveCfg();
     document.getElementById('setupView').style.display='none';
     document.getElementById('mainView').style.display='';
@@ -1229,7 +1187,6 @@ function renderMain(){
   const syncLabel=window._guestMode?'⚡ Solo local':'☁️ Nube';
   const syncCls  =window._guestMode?'sync-badge s-off':'sync-badge s-ok';
   const gasOk = !!GAS_URL;
-  const hasAccount = !window._guestMode && !!window._currentUser;
 
   document.getElementById('mainView').innerHTML=`
     <div class="header" style="position:sticky;top:0;z-index:50;margin-bottom:8px;border-radius:var(--r)">
@@ -1239,17 +1196,20 @@ function renderMain(){
       </div>
       <div class="hdr-btns">
         <span class="${syncCls}" id="syncBadge">${syncLabel}</span>
+        <span style="background:${gasOk?'rgba(209,250,229,.9)':'rgba(254,226,226,.9)'};color:${gasOk?'#065f46':'#991b1b'};padding:4px 10px;border-radius:20px;font-size:11px;font-weight:600;">
+          ${gasOk?'☁️ GAS Activo':'⚠️ Sin GAS'}
+        </span>
         <button class="hdr-btn" onclick="exportPDF()">📄 PDF</button>
-        <button class="hdr-btn" onclick="printWeek()" title="Imprimir">🖨️</button>
+        <button class="hdr-btn" onclick="printWeek()" title="Imprimir semana">🖨️</button>
+        <button class="theme-toggle" onclick="toggleTheme()" id="themeToggleBtn" title="Cambiar tema">🌙</button>
         <div class="user-menu" id="userMenu">
           <div class="user-chip" onclick="toggleUD()">
             <div class="user-av">${getUserInitials()}</div>
             <span class="user-nm">${esc(getUserLabel())}</span>
           </div>
           <div class="user-dd" id="userDD">
-            <div class="ud-info">Sesión iniciada como:<br><b>${esc(getUserLabel())}</b></div>
+            <div class="ud-info">Sesión iniciada como:<br><b>${esc(getUserLabel())}</b>${window._currentUser&&window._currentUser.email?`<br><span style="font-size:11px">${esc(window._currentUser.email)}</span>`:''}</div>
             <div class="ud-sep"></div>
-            ${hasAccount ? `<div class="ud-item" onclick="openInviteModal();toggleUD()">🔗 Link de invitación</div>` : ''}
             <div class="ud-item" onclick="testEmail()">📧 Probar notificación</div>
             <div class="ud-item" onclick="showCfg()">⚙️ Configuración</div>
             <div class="ud-sep"></div>
@@ -1258,10 +1218,10 @@ function renderMain(){
         </div>
       </div>
     </div>
-    ${needPerm?`<div class="notif-banner" style="margin:0 0 8px;position:sticky;top:60px;z-index:39">🔔 Activa las notificaciones <button onclick="requestNotifPermission()">Activar</button></div>`:''}
-
+    ${needPerm?`<div class="notif-banner" style="margin:0 0 8px;position:sticky;top:60px;z-index:39">🔔 Activa las notificaciones del navegador <button onclick="requestNotifPermission()">Activar</button></div>`:''}
     ${(()=>{
-      const allD=[...dates,...getWeekendDates(ui.weekOffset)];
+      const dates2=getWeekDates(ui.weekOffset);
+      const allD=[...dates2,...getWeekendDates(ui.weekOffset)];
       let tot=0,ok=0,no=0;
       allD.forEach(d=>{
         const ds=dStr(d),isWE=d.getDay()===0||d.getDay()===6;
@@ -1280,7 +1240,6 @@ function renderMain(){
         <div class="stat-pill sp-pend"><span>${pend}</span> pendiente${pend!==1?'s':''}</div>
       </div>`;
     })()}
-
     <div class="tab-bar" style="position:sticky;top:62px;z-index:40;background:var(--bg);padding:4px 0;margin:0 0 8px">
       <div class="tab ${ui.level==='basica'?'ab':''}" onclick="setLevel('basica')">📘 Básica</div>
       <div class="tab ${ui.level==='media'?'am':''}"  onclick="setLevel('media')">📗 Media</div>
@@ -1290,6 +1249,7 @@ function renderMain(){
     </div>
 
     ${ui.level==='notas'?`<div id="notasView"></div>`:ui.level==='todos'?`<div id="semanaView"></div>`:ui.level==='ot'?`<div id="otView"></div>`:`
+
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
       <div style="flex:1;height:2px;background:linear-gradient(90deg,var(--blue),transparent)"></div>
       <div style="font-size:12px;font-weight:700;color:var(--blue-tx);background:var(--blue-lt);border:1px solid #93c5fd;border-radius:20px;padding:4px 14px;white-space:nowrap">📅 Lunes a Viernes</div>
@@ -1304,14 +1264,14 @@ function renderMain(){
     </div>
     <div class="card" style="padding:10px 12px">
       <div class="week-nav">
-        <button onclick="changeWeek(-1)">← Anterior</button>
+        <button onclick="changeWeek(-1)" title="Semana anterior (←)">← Anterior</button>
         <span>${wl}</span>
-        <button onclick="changeWeek(0)" style="font-size:11px;padding:5px 10px;background:var(--blue-lt);color:var(--blue-tx);border-color:#93c5fd">Hoy</button>
-        <button onclick="changeWeek(1)">Siguiente →</button>
+        <button onclick="changeWeek(0)" title="Ir a semana actual" style="font-size:11px;padding:5px 10px;background:var(--blue-lt);color:var(--blue-tx);border-color:#93c5fd">Hoy</button>
+        <button onclick="changeWeek(1)" title="Semana siguiente (→)">Siguiente →</button>
         <div class="zoom-controls">
-          <button class="zoom-btn" data-dir="out" onclick="zoomOut()">−</button>
+          <button class="zoom-btn" data-dir="out" onclick="zoomOut()" title="Reducir">−</button>
           <span class="zoom-level">${Math.round((ZOOM_HEIGHTS[ui.calZoom-1]/62)*100)}%</span>
-          <button class="zoom-btn" data-dir="in" onclick="zoomIn()">+</button>
+          <button class="zoom-btn" data-dir="in" onclick="zoomIn()" title="Ampliar">+</button>
         </div>
       </div>
       <div class="cal-wrap" id="calWrap">
@@ -1326,8 +1286,12 @@ function renderMain(){
   if(ui.level==='notas'){ renderNotas(); }
   else if(ui.level==='todos'){ renderSemanaView(dates,datesWE); }
   else if(ui.level==='ot'){ renderOT(); }
-  else { renderGrid(dates); renderToday(dates); applyZoom(); }
-
+  else {
+    renderGrid(dates);
+    renderToday(dates);
+    applyZoom();
+  }
+  syncThemeButton();
   document.addEventListener('click',function od(e){
     const m=document.getElementById('userMenu');
     if(m&&!m.contains(e.target)){ const d=document.getElementById('userDD'); if(d) d.classList.remove('open'); document.removeEventListener('click',od); }
@@ -1335,23 +1299,15 @@ function renderMain(){
 }
 
 function toggleUD(){ event.stopPropagation(); const d=document.getElementById('userDD'); if(d) d.classList.toggle('open'); }
-function setLevel(l){ ui.level=l; renderMain(); }
-function changeWeek(d){ if(d===0){ui.weekOffset=0;}else{ui.weekOffset+=d;} renderMain(); }
 
-document.addEventListener('keydown',function(e){
-  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT') return;
-  if(e.key==='ArrowLeft'){ changeWeek(-1); }
-  else if(e.key==='ArrowRight'){ changeWeek(1); }
-  else if(e.key==='Home'){ changeWeek(0); }
-});
-
-// ══════════════════════════════════════════
-// GRID
-// ══════════════════════════════════════════
 function renderGrid(dates){
   const g=document.getElementById('calGrid'); if(!g) return;
   const dispLv=ui.level==='todos'?'basica':ui.level;
   const blocks=getBlocks(dispLv);
+
+  // ── Pre-calcular fusiones de bloques consecutivos con el mismo curso ──
+  // skip[bi][di]=true  → esta celda ya la cubre el slot anterior (no renderizar)
+  // span[bi][di]=N     → este slot ocupa N filas
   const skip = blocks.map(()=> dates.map(()=>false));
   const span = blocks.map(()=> dates.map(()=>1));
 
@@ -1359,31 +1315,44 @@ function renderGrid(dates){
     const ds=dStr(d);
     for(let bi=0;bi<blocks.length;bi++){
       if(blocks[bi].isBreak || skip[bi][di]) continue;
+      // Obtener booking de este slot
       const bk1=_getBk(ds,bi,dispLv);
       if(!bk1) continue;
+      // Buscar siguiente bloque no-recreo sin recreo entre medio
       let nbi=bi+1;
       while(nbi<blocks.length && blocks[nbi].isBreak) nbi++;
+      // Si hay un recreo estricto entre bi y nbi → no fusionar
       const hasBreak = blocks.slice(bi+1,nbi).some(b=>b.isBreak);
       if(hasBreak || nbi>=blocks.length) continue;
       const bk2=_getBk(ds,nbi,dispLv);
       if(bk2 && bk2.course===bk1.course && bk2.teacher===bk1.teacher){
-        span[bi][di]=2; skip[nbi][di]=true;
+        span[bi][di]=2;
+        skip[nbi][di]=true;
       }
     }
   });
 
+  // ── Construir HTML usando grid con posicionamiento explícito ──
+  // Necesitamos grid-template-rows explícito para que grid-row span funcione
+  const nonBrkCount = blocks.filter(b=>!b.isBreak).length;
+  const brkCount    = blocks.filter(b=>b.isBreak).length;
+  // grid row 1 = headers; luego una por bloque
   const rowTemplate = `auto ${blocks.map(()=>'auto').join(' ')}`;
+
   let html='';
+  // Encabezados (fila 1)
   html+=`<div style="grid-column:1;grid-row:1"></div>`;
   dates.forEach((d,i)=>{
     html+=`<div class="cal-head ${isToday(d)?'today':''}" style="grid-column:${i+2};grid-row:1">${DAYS[i]}<br><b style="font-size:15px">${d.getDate()}</b></div>`;
   });
 
   blocks.forEach((bl,bi)=>{
-    const gridRow=bi+2;
+    const gridRow=bi+2; // fila CSS (1=headers, 2=bloque 0, …)
     if(bl.isBreak){
       html+=`<div class="time-lbl" style="grid-column:1;grid-row:${gridRow}"><span style="font-size:8px">${toAmPm(bl.start)}</span></div>`;
-      for(let di=0;di<5;di++) html+=`<div class="slot brk" style="grid-column:${di+2};grid-row:${gridRow}"><div class="brk-lbl">🌿 ${bl.label}</div></div>`;
+      for(let di=0;di<5;di++){
+        html+=`<div class="slot brk" style="grid-column:${di+2};grid-row:${gridRow}"><div class="brk-lbl">🌿 ${bl.label}</div></div>`;
+      }
       return;
     }
     html+=`<div class="time-lbl" style="grid-column:1;grid-row:${gridRow}">
@@ -1392,9 +1361,9 @@ function renderGrid(dates){
     </div>`;
 
     dates.forEach((d,di)=>{
-      if(skip[bi][di]) return;
+      if(skip[bi][di]) return; // absorbida por el slot de arriba
       const ds=dStr(d);
-      const sp=span[bi][di];
+      const sp=span[bi][di]; // 1 o 2
       let bk=null,bkLv=null,bkKey=null;
       if(ui.level==='todos'){
         const kb=slotKey(ds,'b',bi),km=slotKey(ds,'m',bi);
@@ -1402,7 +1371,8 @@ function renderGrid(dates){
         else if(data.bookings[km]){ bk=data.bookings[km]; bkLv='media'; bkKey=km; }
       } else {
         const prefix=ui.level==='basica'?'b':'m';
-        bkKey=slotKey(ds,prefix,bi); bk=data.bookings[bkKey]; bkLv=ui.level;
+        bkKey=slotKey(ds,prefix,bi);
+        bk=data.bookings[bkKey]; bkLv=ui.level;
       }
       const ck=bkKey||slotKey(ds,dispLv==='basica'?'b':'m',bi);
       const past=isPastSlot(d,bi,dispLv);
@@ -1417,6 +1387,7 @@ function renderGrid(dates){
 
       let inner='';
       if(bk){
+        // En celda fusionada mostrar el rango de hora completo
         const endBl = sp>1 ? blocks[bi + blocks.slice(bi+1).findIndex(b=>!b.isBreak)+1] : null;
         const timeRange = sp>1 && endBl ? `<div style="font-size:9px;color:${bkLv==='basica'?'#3b82f6':'#10b981'};margin-bottom:2px;font-family:'DM Mono',monospace">${toAmPm(bl.start)}–${toAmPm(endBl.end)}</div>` : '';
         const spanBadge = sp>1 ? `<div class="span-badge">2 bloques</div>` : '';
@@ -1425,21 +1396,16 @@ function renderGrid(dates){
             <div class="slot-course">${esc(bk.course)}</div>
             <div class="slot-sub">${esc(bk.teacher||'')}</div>
           </div>
-          ${sp===1&&!window._isReadOnly?`<button class="dup-btn" onclick="duplicateBook('${bkKey}','${ds}',${bi},'${bkLv}')" title="Duplicar al siguiente bloque">➕</button>`:''}
+          ${sp===1?`<button class="dup-btn" onclick="duplicateBook('${bkKey}','${ds}',${bi},'${bkLv}')" title="Duplicar al siguiente bloque">➕</button>`:''}
         </div>
-        ${!window._isReadOnly?`<div class="trow">
+        <div class="trow">
           <button class="tbtn tok ${data.tickets[ck]==='ok'?'on':''}" onclick="event.stopPropagation();tick('${ck}','ok')">✓</button>
           <button class="tbtn tno ${data.tickets[ck]==='no'?'on':''}" onclick="event.stopPropagation();tick('${ck}','no')">✕</button>
-        </div>`:
-        `<div style="margin-top:4px;font-size:10px;font-weight:700;color:${data.tickets[ck]==='ok'?'#059669':data.tickets[ck]==='no'?'#dc2626':'#6b7280'}">
-          ${data.tickets[ck]==='ok'?'✓ Asistió':data.tickets[ck]==='no'?'✕ No asistió':'⏳ Pendiente'}
-        </div>`}`;
+        </div>`;
       } else if(!past){
         inner=`<div class="slot-plus">+</div>`;
       }
-      const oc = window._isReadOnly ? '' :
-        ((!past&&!bk)?`onclick="openBook('${ds}',${bi},'${dispLv}')"`:
-        (bk?`onclick="openBook('${ds}',${bi},'${bkLv||dispLv}',true)"`:''));
+      const oc=(!past&&!bk)?`onclick="openBook('${ds}',${bi},'${dispLv}')"`:(bk?`onclick="openBook('${ds}',${bi},'${bkLv||dispLv}',true)"` :'');
       html+=`<div class="${cls}" style="${rowSpanStyle}" ${oc}>${inner}</div>`;
     });
   });
@@ -1448,6 +1414,7 @@ function renderGrid(dates){
   g.innerHTML=html;
 }
 
+// Helper: obtener booking para un slot dado día/bloque/nivel
 function _getBk(ds,bi,dispLv){
   if(ui.level==='todos'){
     const kb=slotKey(ds,'b',bi),km=slotKey(ds,'m',bi);
@@ -1488,10 +1455,150 @@ function renderToday(dates){
 }
 
 // ══════════════════════════════════════════
+// FIN DE SEMANA
+// ══════════════════════════════════════════
+function weSlotKey(ds, level, bi){
+  return `${ds}__${level==='basica'?'wb':'wm'}${bi}`;
+}
+function getWEBlocks(level){
+  if(level==='basica') return cfg.blocksWEBasica || cfg.blocksBasica;
+  return cfg.blocksWEMedia || cfg.blocksMedia;
+}
+function isPastWESlot(d, bi, level){
+  const bl = getWEBlocks(level)[bi];
+  if(!bl || bl.isBreak) return false;
+  const [h,m] = bl.end.split(':').map(Number);
+  const t = new Date(d); t.setHours(h,m,0,0);
+  return t < new Date();
+}
+
+function renderGridWE(datesWE){
+  const g = document.getElementById('calGridWE'); if(!g) return;
+  const dispLv = ui.weLvl || 'basica';
+  const blocks = getWEBlocks(dispLv);
+  const DAYS_WE2 = ['Sábado','Domingo'];
+  let html = '<div></div>';
+  datesWE.forEach((d,i)=>{
+    const esHoy = isToday(d);
+    html += `<div class="cal-head ${esHoy?'today':''}" style="background:#f5f3ff;border-radius:6px;color:${esHoy?'var(--blue)':'#5b21b6'}">
+      ${DAYS_WE2[i]}<br><b style="font-size:15px">${d.getDate()}</b>
+      <div style="font-size:9px;color:#a78bfa;font-weight:400">${d.toLocaleDateString('es-CL',{month:'short'})}</div>
+    </div>`;
+  });
+  blocks.forEach((bl,bi)=>{
+    if(bl.isBreak){
+      html += `<div class="time-lbl" style="background:#faf5ff"><span style="font-size:8px;color:#7c3aed">${toAmPm(bl.start)}</span></div>`;
+      datesWE.forEach(()=>{ html += `<div class="slot brk" style="background:#ede9fe;border-color:#c4b5fd"><div class="brk-lbl" style="color:#5b21b6">🌿 ${bl.label}</div></div>`; });
+      return;
+    }
+    html += `<div class="time-lbl" style="background:#faf5ff">
+      <span style="font-weight:600;font-size:9px;color:#7c3aed">${toAmPm(bl.start)}</span>
+      <span class="time-end">${toAmPm(bl.end)}</span>
+    </div>`;
+    datesWE.forEach(d=>{
+      const ds  = dStr(d);
+      const k   = weSlotKey(ds, dispLv, bi);
+      const bk  = data.bookings[k];
+      const past= isPastWESlot(d, bi, dispLv);
+      let cls = 'slot';
+      if(bk)        cls += dispLv==='basica'?' sb':' sm';
+      else if(past) cls += ' is-past';
+      else          cls += ' can-click';
+      html += `<div class="${cls}" style="${!bk&&!past?'border-color:#c4b5fd;':''}"`;
+      if(!past&&!bk) html += ` onclick="openWEBook('${ds}',${bi},'${dispLv}')"`;
+      else if(bk)    html += ` onclick="openWEBook('${ds}',${bi},'${dispLv}',true)"`;
+      html += '>';
+      if(bk){
+        html += `<div style="display:flex;align-items:flex-start;gap:2px">
+          <div style="flex:1;overflow:hidden">
+            <div class="slot-course">${esc(bk.course)}</div>
+            <div class="slot-sub">${esc(bk.teacher||'')}</div>
+          </div>
+        </div>
+        <div class="trow">
+          <button class="tbtn tok ${data.tickets[k]==='ok'?'on':''}" onclick="event.stopPropagation();tick('${k}','ok')">✓ Asistió</button>
+          <button class="tbtn tno ${data.tickets[k]==='no'?'on':''}" onclick="event.stopPropagation();tick('${k}','no')">✕ No</button>
+        </div>`;
+      } else if(!past){
+        html += `<div class="slot-plus" style="color:#c4b5fd">+</div>`;
+      }
+      html += '</div>';
+    });
+  });
+  g.innerHTML = html;
+}
+
+function renderWeekendToday(datesWE){
+  const s = document.getElementById('weekendCard'); if(!s) return;
+  const td = datesWE.find(d=>isToday(d));
+  let html = `<div class="card-title" style="color:#5b21b6">📅 Clases de hoy — Fin de Semana</div>`;
+  if(!td){ s.innerHTML=html+`<p style="font-size:13px;color:var(--tx3)">Hoy no es sábado ni domingo.</p>`; return; }
+  const items=[];
+  ['basica','media'].forEach(lv=>{
+    getWEBlocks(lv).forEach((bl,bi)=>{
+      if(bl.isBreak) return;
+      const k = weSlotKey(dStr(td), lv, bi);
+      const bk = data.bookings[k]; if(!bk) return;
+      const tk = data.tickets[k];
+      const stc=tk==='ok'?'var(--green-tx)':tk==='no'?'var(--red-tx)':'var(--amber-tx)';
+      const stl=tk==='ok'?'✓ Asistió':tk==='no'?'✕ No asistió':'⏳ Pendiente';
+      const enCurso=isNowInSlot(bl);
+      items.push(`<div class="status-row ${enCurso?'now-row':''}">
+        <span style="font-size:11px;color:var(--tx3);min-width:72px;font-family:'DM Mono',monospace">${toAmPm(bl.start)}</span>
+        <span class="badge ${lv==='basica'?'bb':'bm'}">${lv==='basica'?'Básica':'Media'}</span>
+        ${enCurso?`<span style="background:#dcfce7;color:#065f46;font-size:10px;font-weight:800;padding:1px 7px;border-radius:20px;animation:pulse 1.5s infinite">🟢 EN CURSO</span>`:''}
+        <span style="font-size:13px;flex:1;margin:0 8px">${esc(bk.course)}${bk.teacher?` <span style="color:var(--tx3)">— ${esc(bk.teacher)}</span>`:''}</span>
+        <span style="font-size:12px;font-weight:700;color:${stc};white-space:nowrap">${stl}</span>
+      </div>`);
+    });
+  });
+  s.innerHTML = html + (items.length?items.join(''):`<p style="font-size:13px;color:var(--tx3)">Sin clases agendadas para hoy.</p>`);
+}
+
+function openWEBook(ds, bi, level, editMode){
+  const k   = weSlotKey(ds, level, bi);
+  const bk  = editMode ? data.bookings[k] : null;
+  ui.pendingWESlot = {ds, bi, level, editMode, editKey:k};
+  ui._saveWE = true;
+  ui.pendingSlot = null;
+  const bl  = getWEBlocks(level)[bi];
+  const modeLabel = editMode?'Editar':'Agendar';
+  document.getElementById('bookTitle').textContent = `${modeLabel} — ${bl.label} (${toAmPm(bl.start)} – ${toAmPm(bl.end)}) 🏖️`;
+  document.getElementById('bCourse').value  = bk?bk.course:'';
+  document.getElementById('bTeacher').value = bk?bk.teacher:'';
+  document.getElementById('bLevel').value   = bk?bk.level:level;
+  document.getElementById('bSaveBtn').textContent = editMode?'Guardar cambios ✓':'Agendar ✓';
+  const delBtn = document.getElementById('bDeleteBtn');
+  if(delBtn) delBtn.style.display = editMode?'':'none';
+  document.getElementById('bookModal').classList.add('open');
+  setTimeout(()=>document.getElementById('bCourse').focus(),100);
+}
+function removeWEBk(k){
+  if(!confirm('¿Eliminar esta reserva de fin de semana?')) return;
+  markDeleted('bookings', k); markDeleted('tickets', k);
+  delete data.bookings[k]; delete data.tickets[k];
+  Object.keys(data.notified).forEach(nk=>{ if(nk.startsWith(k)) delete data.notified[nk]; });
+  saveData(); renderMain(); showToast('Reserva eliminada');
+}
+
+function setLevel(l){ ui.level=l; renderMain(); }
+function changeWeek(d){
+  if(d===0){ ui.weekOffset=0; }
+  else { ui.weekOffset+=d; }
+  renderMain();
+}
+// Keyboard nav: ← → arrows when not focused on input
+document.addEventListener('keydown',function(e){
+  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT') return;
+  if(e.key==='ArrowLeft'){ changeWeek(-1); }
+  else if(e.key==='ArrowRight'){ changeWeek(1); }
+  else if(e.key==='Home'){ changeWeek(0); }
+});
+
+// ══════════════════════════════════════════
 // BOOKING
 // ══════════════════════════════════════════
 function openBook(ds,bi,level,editMode){
-  if(window._isReadOnly) return;
   const prefix=level==='basica'?'b':'m';
   const key=slotKey(ds,prefix,bi);
   const existingBk=editMode?data.bookings[key]:null;
@@ -1509,17 +1616,36 @@ function openBook(ds,bi,level,editMode){
   document.getElementById('bookModal').classList.add('open');
   setTimeout(()=>document.getElementById('bCourse').focus(),100);
 }
-function closeBook(){ document.getElementById('bookModal').classList.remove('open'); }
+function closeBook(){ document.getElementById('bookModal').classList.remove('open'); ui._saveWE=false; }
 function saveBook(){
-  if(window._isReadOnly) return;
   const course=document.getElementById('bCourse').value.trim();
   if(!course){ showToast('Ingresa el nombre del curso'); return; }
+
+  if(ui._saveWE && ui.pendingWESlot){
+    const {ds,bi,level,editMode,editKey}=ui.pendingWESlot;
+    const newLevel=document.getElementById('bLevel').value;
+    const k=weSlotKey(ds,newLevel,bi);
+    const bl=getWEBlocks(newLevel)[bi]||getWEBlocks(level)[bi];
+    if(editMode && editKey && editKey!==k){
+      markDeleted('bookings', editKey); markDeleted('tickets', editKey);
+      delete data.bookings[editKey]; delete data.tickets[editKey];
+      Object.keys(data.notified).forEach(nk=>{ if(nk.startsWith(editKey)) delete data.notified[nk]; });
+    }
+    data.bookings[k]={course,level:newLevel,teacher:document.getElementById('bTeacher').value.trim(),ds,bi,prefix:newLevel==='basica'?'wb':'wm',startTime:bl.start,endTime:bl.end,isWE:true};
+    saveData(); closeBook(); renderMain();
+    showToast(editMode?'✓ Reserva FDS actualizada':'✓ Clase FDS agendada');
+    syncToGAS();
+    setTimeout(checkPendingNotifs, 500);
+    return;
+  }
+
   const {ds,bi,level,editMode,editKey}=ui.pendingSlot;
   const newLevel=document.getElementById('bLevel').value;
   const prefix=newLevel==='basica'?'b':'m';
   const key=slotKey(ds,prefix,bi);
   const blk=getBlocks(newLevel)[bi]||getBlocks(level)[bi];
   if(editMode && editKey && editKey!==key){
+    markDeleted('bookings', editKey); markDeleted('tickets', editKey);
     delete data.bookings[editKey]; delete data.tickets[editKey];
     Object.keys(data.notified).forEach(nk=>{ if(nk.startsWith(editKey)) delete data.notified[nk]; });
   }
@@ -1527,6 +1653,7 @@ function saveBook(){
   saveData(); closeBook(); renderMain();
   showToast(editMode?'✓ Reserva actualizada':'✓ Clase agendada');
   syncToGAS();
+  // Resetear notificaciones para esta reserva nueva
   if(!editMode){
     Object.keys(data.notified).forEach(k=>{ if(k.startsWith(slotKey(ds,prefix,bi))) delete data.notified[k]; });
     saveData();
@@ -1534,29 +1661,45 @@ function saveBook(){
   setTimeout(checkPendingNotifs, 500);
 }
 function deleteFromModal(){
-  if(window._isReadOnly) return;
+  if(ui._saveWE && ui.pendingWESlot){
+    const {editKey}=ui.pendingWESlot||{};
+    if(!editKey) return;
+    if(!confirm('¿Eliminar esta reserva?')) return;
+    closeBook();
+    markDeleted('bookings', editKey); markDeleted('tickets', editKey);
+    delete data.bookings[editKey]; delete data.tickets[editKey];
+    Object.keys(data.notified).forEach(nk=>{ if(nk.startsWith(editKey)) delete data.notified[nk]; });
+    saveData(); renderMain(); showToast('🗑️ Reserva eliminada');
+    return;
+  }
   const {editKey}=ui.pendingSlot||{};
   if(!editKey) return;
   if(!confirm('¿Eliminar esta reserva?')) return;
   closeBook();
+  markDeleted('bookings', editKey); markDeleted('tickets', editKey);
   delete data.bookings[editKey]; delete data.tickets[editKey];
   Object.keys(data.notified).forEach(nk=>{ if(nk.startsWith(editKey)) delete data.notified[nk]; });
   saveData(); renderMain(); showToast('🗑️ Reserva eliminada');
 }
 function tick(key,val){
-  if(window._isReadOnly) return;
   const newVal = data.tickets[key]===val ? null : val;
   data.tickets[key] = newVal;
   window._lastTicketChange = Date.now();
+
+  // Sincronizar mismo curso, mismo día — todos los bloques y niveles del día
   const thisBk = data.bookings[key];
   if(thisBk && thisBk.course && thisBk.ds){
     const ds = thisBk.ds;
     const isWEDay = (() => { try { const [y,m,d]=ds.split('-').map(Number); const dow=new Date(y,m-1,d).getDay(); return dow===0||dow===6; } catch(e){ return false; } })();
     getAllBookingsForDay(ds, isWEDay).forEach(item => {
-      if(item.key !== key && item.bk.course === thisBk.course){ data.tickets[item.key] = newVal; }
+      if(item.key !== key && item.bk.course === thisBk.course){
+        data.tickets[item.key] = newVal;
+      }
     });
   }
-  saveData(); renderMain();
+
+  saveData();
+  renderMain();
   showToast(newVal==='ok'?'✓ Asistió':newVal==='no'?'✕ No asistió':'↩️ Ticket removido', 1800);
 }
 
@@ -1581,73 +1724,136 @@ function renderNotifLog(){
 }
 function renderCfg(){
   const v=document.getElementById('configView');
-  const hasAccount = !window._guestMode && !!window._currentUser;
   const userEmail = window._currentUser ? window._currentUser.email : (window._guestMode ? '(modo local)' : '');
   v.innerHTML=`
     <div class="header" style="position:sticky;top:0;z-index:100;border-radius:var(--r)">
       <div class="header-title">⚙️ Configuración</div>
-      <div class="hdr-btns"><button class="hdr-btn" onclick="backMain()">← Volver</button></div>
+      <div class="hdr-btns">
+        <button class="hdr-btn" onclick="backMain()">← Volver</button>
+      </div>
     </div>
 
-    <!-- INVITE PANEL en configuración -->
-    ${hasAccount ? `
-    <div class="invite-panel">
-      <div class="invite-panel-title">🔗 Link de Invitación (Solo Lectura)</div>
-      <div class="invite-panel-sub">
-        Comparte tu horario con profesores, directivos u otras personas.<br>
-        Quien acceda con el link podrá <b>solo ver</b> el horario de Básica y Media, sin poder editar ni eliminar nada.
-      </div>
-      <button class="invite-create-btn" onclick="openInviteModal()">
-        🔗 Gestionar links de invitación
-      </button>
-    </div>` : `
-    <div style="background:#fef9c3;border:1px solid #fde047;border-radius:var(--rs);padding:10px 14px;font-size:12px;color:#854d0e;margin-bottom:12px">
-      ⚠️ Los links de invitación requieren sesión iniciada con cuenta (no disponible en modo local).
-    </div>`}
+    <!-- GAS Status Banner -->
+    <div class="gas-banner" id="gasBanner">
+      ☁️ <b>Google Apps Script conectado</b> — Los correos se envían aunque tengas la web cerrada.<br>
+      <span style="font-size:11px;opacity:.8">URL fija: ${FIXED_GAS_URL.slice(0,60)}…</span>
+      <button onclick="testGASConnection()" style="margin-left:auto;background:#059669;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:700;cursor:pointer;">🔌 Verificar</button>
+    </div>
 
     <div class="card">
       <div class="cfg-title" style="margin-top:0">👤 Cuenta</div>
       <div style="font-size:13px;color:var(--tx2);margin-bottom:4px">Correo de cuenta: <b>${esc(userEmail||'—')}</b></div>
+      <div style="font-size:11px;color:var(--tx3);background:var(--gray-lt);border-radius:8px;padding:8px 10px;margin-top:8px;line-height:1.6">
+        ⚠️ Si abres esta cuenta en varios navegadores/computadores a la vez, evita editar en dos lugares simultáneamente y espera a ver "☁️ Sincronizado" antes de cerrar la pestaña.
+      </div>
     </div>
+
+    <div class="card" style="border-color:#93c5fd">
+      <div class="cfg-title" style="margin-top:0;color:var(--blue-tx)">💾 Respaldo manual</div>
+      <div style="font-size:12px;color:var(--tx3);margin-bottom:10px;line-height:1.6">
+        Descarga una copia de todos tus datos (reservas, tickets, notas y OT) a un archivo. Guárdalo en un lugar seguro — te permite recuperar todo si algo falla con la sincronización.
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn btn-blue" style="padding:8px 16px;font-size:13px" onclick="exportBackup()">⬇️ Descargar respaldo</button>
+        <label class="btn-ghost" style="padding:8px 16px;font-size:13px;cursor:pointer">
+          ⬆️ Restaurar desde archivo
+          <input type="file" accept="application/json" style="display:none" onchange="if(this.files[0]) importBackupFile(this.files[0])"/>
+        </label>
+      </div>
+    </div>
+
     <div class="card">
       <div class="cfg-title" style="margin-top:0">Establecimiento</div>
       <div class="fr"><label>Nombre del establecimiento</label><input class="inp" id="c_school" value="${esc(cfg.schoolName)}"/></div>
-      <div class="fr"><label>📧 Correo destino para recordatorios</label><input class="inp" id="c_email" type="email" value="${esc(cfg.email)}"/></div>
+      <div class="fr"><label>📧 Correo destino para recordatorios</label>
+        <input class="inp" id="c_email" type="email" value="${esc(cfg.email)}"/>
+        <div style="font-size:11px;color:var(--tx3);margin-top:4px">Los correos de aviso se enviarán a esta dirección.</div>
+      </div>
       <div class="fr"><label>⏰ Aviso anticipado</label>
         <select class="inp" id="c_mins">
-          <option value="0" ${cfg.minutes===0?'selected':''}>Solo aviso de 1 min</option>
-          ${[5,10,15,20,30].map(n=>`<option value="${n}" ${n===cfg.minutes?'selected':''}>${n} minutos antes</option>`).join('')}
+          <option value="0" ${cfg.minutes===0?'selected':''}>Solo aviso de 1 min (abrir sala)</option>
+          ${[5,10,15,20,30].map(n=>`<option value="${n}" ${n===cfg.minutes?'selected':''}>${n} minutos antes + 1 min</option>`).join('')}
         </select>
+        <div style="font-size:11px;color:var(--tx3);margin-top:5px">✉️ Siempre recibirás un correo <b>1 minuto antes</b> para abrir el taller.</div>
       </div>
     </div>
     <div class="cfg-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px">
       <div class="card" style="margin-bottom:0">
         <div class="cfg-title" style="margin-top:0;color:var(--blue-tx)">📘 Bloques Básica</div>
         <div class="blocks-hdr"><span>Nombre</span><span>Inicio</span><span>Fin</span><span></span><span></span></div>
-        <div id="c_bb"></div><button class="add-btn" onclick="addCBlock('basica')">+ Agregar fila</button>
+        <div id="c_bb"></div>
+        <button class="add-btn" onclick="addCBlock('basica')">+ Agregar fila</button>
       </div>
       <div class="card" style="margin-bottom:0">
         <div class="cfg-title" style="margin-top:0;color:var(--green-tx)">📗 Bloques Media</div>
         <div class="blocks-hdr"><span>Nombre</span><span>Inicio</span><span>Fin</span><span></span><span></span></div>
-        <div id="c_bm"></div><button class="add-btn" onclick="addCBlock('media')">+ Agregar fila</button>
+        <div id="c_bm"></div>
+        <button class="add-btn" onclick="addCBlock('media')">+ Agregar fila</button>
       </div>
     </div>
+
     <div class="card" style="margin-bottom:12px">
       <div class="cfg-title" style="margin-top:0;color:#0369a1">📬 Log de notificaciones</div>
+      <div style="font-size:11px;color:var(--tx3);margin-bottom:8px">
+        Historial de envíos en esta sesión — Motor: cheques cada 15s · GAS: cheques cada minuto en servidor
+      </div>
       <div class="notif-log" id="notifLogPanel"></div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-blue" style="padding:7px 14px;font-size:13px" onclick="testEmail()">📧 Correo de prueba</button>
-        <button class="btn-ghost" style="padding:7px 14px;font-size:13px" onclick="triggerGASCheck()">▶️ Forzar chequeo</button>
+        <button class="btn-ghost" style="padding:7px 14px;font-size:13px" onclick="triggerGASCheck()">▶️ Forzar chequeo GAS</button>
         <button class="btn-ghost" style="padding:7px 14px;font-size:13px" onclick="resetNotified()">🔄 Resetear avisos</button>
-        <button class="btn-ghost" style="padding:7px 14px;font-size:13px;border-color:#fca5a5;color:#dc2626" onclick="resetTickets()">🗑️ Limpiar tickets</button>
+        <button class="btn-ghost" style="padding:7px 14px;font-size:13px;border-color:#fca5a5;color:#dc2626" onclick="resetTickets()">🗑️ Limpiar tickets de asistencia</button>
       </div>
     </div>
+
+    <div class="card" style="margin-bottom:12px">
+      <div class="cfg-title" style="margin-top:0;color:#dc2626">🧪 Simulacro — Probar alertas</div>
+      <div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:12px;color:#991b1b;line-height:1.7">
+        Envía una notificación de prueba para verificar que el sistema de correos funciona correctamente.
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px">
+        <div>
+          <label style="font-size:11px;font-weight:600;color:var(--tx3);display:block;margin-bottom:4px">Día</label>
+          <select class="inp-sm" id="sim_day">
+            ${(()=>{
+              const opts=[];
+              for(let i=0;i<7;i++){
+                const d=new Date(); d.setDate(d.getDate()+i);
+                const ds2=dStr(d);
+                const label=i===0?'Hoy':i===1?'Mañana':d.toLocaleDateString('es-CL',{weekday:'short',day:'numeric',month:'short'});
+                opts.push(`<option value="${ds2}">${label}</option>`);
+              }
+              return opts.join('');
+            })()}
+          </select>
+        </div>
+        <div>
+          <label style="font-size:11px;font-weight:600;color:var(--tx3);display:block;margin-bottom:4px">Hora de la clase</label>
+          <input class="inp-sm" type="time" id="sim_time" value="${new Date().toTimeString().slice(0,5)}"/>
+        </div>
+        <div>
+          <label style="font-size:11px;font-weight:600;color:var(--tx3);display:block;margin-bottom:4px">Aviso (min antes)</label>
+          <select class="inp-sm" id="sim_mins">
+            <option value="1">1 min (abrir sala)</option>
+            <option value="5">5 min antes</option>
+            <option value="10">10 min antes</option>
+            <option value="15" selected>15 min antes</option>
+            <option value="20">20 min antes</option>
+            <option value="30">30 min antes</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn" style="background:#dc2626;color:#fff;padding:8px 18px;font-size:13px" onclick="runSimulacro()">🚨 Enviar simulacro ahora</button>
+    </div>
+
     <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
       <button class="btn-ghost" onclick="backMain()">Cancelar</button>
       <button class="btn btn-blue" onclick="saveCfgView()">Guardar ✓</button>
     </div>`;
   renderCBlocks('basica'); renderCBlocks('media');
   renderNotifLog();
+  // Verificar GAS al abrir config
+  setTimeout(testGASConnection, 500);
 }
 function renderCBlocks(lv){
   const arr=lv==='basica'?cfg.blocksBasica:cfg.blocksMedia;
@@ -1658,9 +1864,9 @@ function renderCBlocks(lv){
     <div class="block-row ${b.isBreak?'brk-row':''}">
       <input class="inp-sm" value="${esc(b.label)}" onchange="cfg.${key}[${i}].label=this.value"/>
       <input class="inp-sm" type="time" value="${b.start}" onchange="cfg.${key}[${i}].start=this.value"/>
-      <input class="inp-sm" type="time" value="${b.end}" onchange="cfg.${key}[${i}].end=this.value"/>
+      <input class="inp-sm" type="time" value="${b.end}"   onchange="cfg.${key}[${i}].end=this.value"/>
       <button class="icon-btn" onclick="toggleCBreak('${lv}',${i})">${b.isBreak?'🌿':'☕'}</button>
-      <button class="del-btn" onclick="delCBlock('${lv}',${i})">✕</button>
+      <button class="del-btn"  onclick="delCBlock('${lv}',${i})">✕</button>
     </div>`).join('');
 }
 function toggleCBreak(lv,i){ const a=lv==='basica'?cfg.blocksBasica:cfg.blocksMedia; a[i].isBreak=!a[i].isBreak; renderCBlocks(lv); }
@@ -1674,234 +1880,698 @@ function saveCfgView(){
   saveCfg(); backMain(); showToast('Configuración guardada ✓');
   syncToGAS();
 }
-function resetNotified(){ data.notified={}; saveData(); showToast('🔄 Historial de avisos limpiado.'); }
+function resetNotified(){
+  data.notified={};
+  saveData();
+  showToast('🔄 Historial de avisos limpiado. Se reenviarán los próximos.');
+  addNotifLog('Historial de avisos reseteado manualmente', 'warn');
+  renderNotifLog();
+}
+
 function resetTickets(){
-  if(!confirm('¿Limpiar TODOS los tickets de asistencia?')) return;
-  data.tickets={}; saveData(); renderMain(); showToast('🗑️ Tickets limpiados.');
+  if(!confirm('¿Limpiar TODOS los tickets de asistencia (✓/✕)? Esto no borra las reservas, solo el estado de asistencia.')) return;
+  Object.keys(data.tickets).forEach(k=>markDeleted('tickets', k));
+  data.tickets = {};
+  saveData();
+  renderMain();
+  showToast('🗑️ Tickets de asistencia limpiados.');
 }
 
 // ══════════════════════════════════════════
-// EMAIL / GAS SYSTEM
+// RESPALDO MANUAL (exportar / importar)
 // ══════════════════════════════════════════
+function exportBackup(){
+  const backup = {
+    tipo: 'respaldo_taller_computacion',
+    version: 1,
+    exportedAt: Date.now(),
+    exportedAtLegible: new Date().toLocaleString('es-CL'),
+    cfg,
+    bookings: data.bookings || {},
+    tickets:  data.tickets  || {},
+    notes:    data.notes    || {},
+    ots:      data.ots      || {},
+    notified: data.notified || {}
+  };
+  try{
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {type:'application/json'});
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    const fecha = dStr(new Date());
+    a.href = url;
+    a.download = `respaldo_taller_${fecha}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('💾 Respaldo descargado — guárdalo en un lugar seguro');
+    addNotifLog('💾 Respaldo manual exportado', 'ok');
+  }catch(e){
+    showToast('❌ No se pudo generar el respaldo');
+    console.error(e);
+  }
+}
+
+function importBackupFile(file){
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    let b;
+    try{ b = JSON.parse(e.target.result); }
+    catch(err){ showToast('❌ Archivo de respaldo inválido o dañado'); return; }
+    if(!b || (typeof b !== 'object')){ showToast('❌ Archivo de respaldo inválido'); return; }
+    const resumen = `Reservas: ${Object.keys(b.bookings||{}).length} · Notas: ${Object.keys(b.notes||{}).length} · OT: ${Object.keys(b.ots||{}).length}`;
+    if(!confirm(`¿Reemplazar TODOS los datos actuales con este respaldo?\n\n${resumen}\n\nEsta acción no se puede deshacer.`)) return;
+    if(b.cfg) cfg = b.cfg;
+    data.bookings = b.bookings || {};
+    data.tickets  = b.tickets  || {};
+    data.notes    = b.notes    || {};
+    data.ots      = b.ots      || {};
+    data.notified = b.notified || {};
+    saveCfg();
+    saveData();
+    showToast('✅ Respaldo restaurado correctamente');
+    addNotifLog('⬆️ Respaldo restaurado manualmente por el usuario', 'warn');
+    renderCfg();
+  };
+  reader.onerror = () => showToast('❌ No se pudo leer el archivo');
+  reader.readAsText(file);
+}
+
+// ══════════════════════════════════════════
+// ═══════════ SISTEMA DE EMAILS ═══════════
+// ══════════════════════════════════════════
+
+// ── EmailJS: inicialización con callback ──
 function initEmailJS(callback) {
   function tryInit(attempts) {
     if(typeof emailjs !== 'undefined') {
-      try { emailjs.init({ publicKey: EJS.publicKey }); ejsReady = true; addNotifLog('EmailJS listo ✓', 'ok'); if(callback) callback(); }
-      catch(e) { ejsReady = false; addNotifLog(`Error al iniciar EmailJS: ${e.message}`, 'err'); if(callback) callback(); }
+      try {
+        emailjs.init({ publicKey: EJS.publicKey });
+        ejsReady = true;
+        addNotifLog('EmailJS listo ✓', 'ok');
+        if(callback) callback();
+      } catch(e) {
+        ejsReady = false;
+        addNotifLog(`Error al iniciar EmailJS: ${e.message}`, 'err');
+        if(callback) callback();
+      }
     } else if(attempts > 0) {
       setTimeout(() => tryInit(attempts - 1), 600);
-    } else { ejsReady = false; addNotifLog('EmailJS no pudo cargar — solo GAS', 'warn'); if(callback) callback(); }
+    } else {
+      ejsReady = false;
+      addNotifLog('EmailJS no pudo cargar — solo se usará GAS', 'warn');
+      if(callback) callback();
+    }
   }
-  tryInit(15);
+  tryInit(15); // ~9 segundos máximo
 }
 
+// ── GAS: sincronizar todos los bookings al script ──
 function buildGASPayload() {
   if(!cfg) return null;
+  // Construir lista completa de clases próximas (hoy + mañana + próximos 7 días)
   const upcoming = [];
   const now = new Date();
   for(let dayOffset = 0; dayOffset <= 7; dayOffset++) {
-    const d = new Date(now); d.setDate(now.getDate() + dayOffset); d.setHours(0,0,0,0);
+    const d = new Date(now);
+    d.setDate(now.getDate() + dayOffset);
+    d.setHours(0,0,0,0);
     const ds = dStr(d);
     const dayOfWeek = d.getDay();
     const isWEDay = dayOfWeek === 0 || dayOfWeek === 6;
+    
     ['basica','media'].forEach(lv => {
-      const blocks = getBlocks(lv);
+      const blocks = isWEDay ? getWEBlocks(lv) : getBlocks(lv);
       blocks.forEach((bl, bi) => {
         if(bl.isBreak) return;
-        const key = slotKey(ds, lv==='basica'?'b':'m', bi);
-        const bk = data.bookings[key]; if(!bk) return;
-        upcoming.push({ key, ds, course:bk.course, teacher:bk.teacher||'', level:lv, startTime:bl.start, endTime:bl.end, blockLabel:bl.label });
+        const key = isWEDay
+          ? weSlotKey(ds, lv, bi)
+          : slotKey(ds, lv==='basica'?'b':'m', bi);
+        const bk = data.bookings[key];
+        if(!bk) return;
+        upcoming.push({
+          key,
+          ds,
+          course:    bk.course,
+          teacher:   bk.teacher || '',
+          level:     lv,
+          startTime: bl.start,
+          endTime:   bl.end,
+          blockLabel: bl.label,
+          isWE:      isWEDay
+        });
       });
     });
   }
-  return { action:'updateBookings', bookings:upcoming, cfg:{ schoolName:cfg.schoolName, email:cfg.email, minutes:cfg.minutes }, notified:data.notified, timestamp:Date.now(), minutesAlert:cfg.minutes||0 };
+  return {
+    action:      'updateBookings',
+    bookings:    upcoming,
+    cfg: {
+      schoolName: cfg.schoolName,
+      email:      cfg.email,
+      minutes:    cfg.minutes
+    },
+    notified:    data.notified,
+    timestamp:   Date.now(),
+    // Extra context for GAS to do smart dedup
+    minutesAlert: cfg.minutes || 0
+  };
 }
 
 async function syncToGAS() {
   if(!GAS_URL || !cfg) return;
-  const payload = buildGASPayload(); if(!payload) return;
+  const payload = buildGASPayload();
+  if(!payload) return;
+  
   try {
-    const r = await fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
-    if(r.ok){ const d=await r.json(); addNotifLog(`☁️ GAS sincronizado: ${payload.bookings.length} clase(s)`, 'ok'); return d; }
+    // Primero intentar con CORS normal
+    const r = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if(r.ok) {
+      const d = await r.json();
+      addNotifLog(`☁️ GAS sincronizado: ${payload.bookings.length} clase(s) próximas`, 'ok');
+      return d;
+    }
   } catch(e) {
-    try { await fetch(GAS_URL, { method:'POST', mode:'no-cors', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); addNotifLog('☁️ GAS notificado (no-cors)', 'warn'); }
-    catch(e2) { addNotifLog(`❌ GAS sync error: ${e2.message}`, 'err'); }
+    // CORS error — usar no-cors (sin respuesta pero sí llega)
+    try {
+      await fetch(GAS_URL, {
+        method:  'POST',
+        mode:    'no-cors',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify(payload)
+      });
+      addNotifLog(`☁️ GAS notificado (no-cors, sin confirmación)`, 'warn');
+    } catch(e2) {
+      addNotifLog(`❌ GAS sync error: ${e2.message}`, 'err');
+    }
+  }
+}
+
+async function testGASConnection() {
+  const banner = document.getElementById('gasBanner');
+  if(banner){ banner.className='gas-banner warn'; banner.innerHTML=`⏳ <b>Verificando conexión con GAS…</b>`; }
+  try {
+    const r = await fetch(GAS_URL + (GAS_URL.includes('?')?'&':'?') + '_t=' + Date.now());
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if(d.ok || d.service || d.status) {
+      if(banner){ banner.className='gas-banner'; banner.innerHTML=`✅ <b>GAS conectado y activo</b> — Emails enviados total: ${d.emailsSentTotal||0} · Último run: ${d.lastRun||'N/A'}<br><span style="font-size:11px;opacity:.8">${FIXED_GAS_URL.slice(0,60)}…</span>`; }
+      addNotifLog(`✅ GAS verificado OK — emails total: ${d.emailsSentTotal||0}`, 'ok');
+      showToast('✅ GAS conectado y funcionando', 4000);
+    } else { throw new Error('Respuesta inesperada'); }
+  } catch(e) {
+    if(banner){ banner.className='gas-banner error'; banner.innerHTML=`⚠️ <b>GAS no responde</b> — Puede ser CORS (normal en algunos entornos). Los correos podrían llegar igual.<br><button onclick="triggerGASCheck()" style="margin-top:6px;background:#dc2626;color:#fff;border:none;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">▶️ Forzar chequeo</button>`; }
+    addNotifLog(`⚠️ GAS ping error (posible CORS): ${e.message}`, 'warn');
   }
 }
 
 async function triggerGASCheck() {
   showToast('▶️ Solicitando chequeo al GAS…', 2000);
-  const body = JSON.stringify({ action:'checkNow', cfg:{email:cfg?.email,schoolName:cfg?.schoolName,minutes:cfg?.minutes}, notified:data.notified });
+  addNotifLog('▶️ Chequeo manual solicitado', 'ok');
+  if(!GAS_URL){ showToast('⚠️ GAS URL no configurada', 3000); return; }
+  const body = JSON.stringify({
+    action: 'checkNow',
+    cfg: { email: cfg?.email, schoolName: cfg?.schoolName, minutes: cfg?.minutes },
+    notified: data.notified
+  });
   try {
-    const r = await fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'application/json'}, body });
+    const r = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    });
     if(!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
-    showToast(`✅ GAS: ${d.emailsSent||0} correo(s) enviado(s)`, 4000);
+    const sent = d.emailsSent || d.sent || 0;
+    showToast(`✅ GAS: ${sent} correo(s) enviado(s)`, 4000);
+    addNotifLog(`▶️ Chequeo GAS: ${sent} emails enviados`, 'ok');
+    renderNotifLog();
   } catch(e) {
-    try { await fetch(GAS_URL, { method:'POST', mode:'no-cors', body }); showToast('☁️ Solicitud enviada (sin confirmación)', 3000); }
-    catch(e2){ showToast('❌ No se pudo contactar el GAS', 3000); }
+    // Fallback no-cors — el GAS igual puede recibirlo
+    try {
+      await fetch(GAS_URL, { method:'POST', mode:'no-cors', body });
+      showToast('☁️ Solicitud enviada (sin confirmación CORS)', 3000);
+      addNotifLog('▶️ Chequeo GAS enviado en no-cors', 'warn');
+    } catch(e2){
+      showToast('❌ No se pudo contactar el GAS', 3000);
+      addNotifLog(`❌ GAS no responde: ${e2.message}`, 'err');
+    }
+    renderNotifLog();
   }
 }
 
 function requestNotifPermission(){
   if(!('Notification' in window)) return;
-  if(Notification.permission==='default'){ Notification.requestPermission().then(p=>{ if(p==='granted') showToast('🔔 Notificaciones activadas'); }); }
+  if(Notification.permission==='default'){
+    Notification.requestPermission().then(p=>{ if(p==='granted') showToast('🔔 Notificaciones del navegador activadas'); });
+  }
 }
 
-function stopNotifEngine(){ if(window._notifInterval){ clearInterval(window._notifInterval); window._notifInterval=null; } }
+// ══════════════════════════════════════════
+// ═══ MOTOR DE NOTIFICACIONES (v2) ══════════
+// ══════════════════════════════════════════
+
+function stopNotifEngine(){
+  if(window._notifInterval){ clearInterval(window._notifInterval); window._notifInterval=null; }
+}
+
 function startNotifEngine(){
-  if(window._isReadOnly) return; // No notifs en modo RO
   stopNotifEngine();
   checkPendingNotifs();
   window._notifInterval = setInterval(checkPendingNotifs, 15000);
-  addNotifLog('Motor de notificaciones iniciado', 'ok');
+  addNotifLog('Motor de notificaciones iniciado — cheques cada 15s', 'ok');
 }
 
+// ─────────────────────────────────────────────
+// checkPendingNotifs v2:
+// · Ventana extendida: hasta 15 min DESPUÉS del inicio de clase
+//   (cubre casos donde la web estaba cerrada o la pestaña inactiva)
+// · Deduplicación por curso+horario para no enviar doble cuando
+//   el mismo curso tiene básica Y media al mismo bloque
+// ─────────────────────────────────────────────
 function checkPendingNotifs(){
-  if(!cfg || !cfg.email || window._isReadOnly) return;
+  if(!cfg || !cfg.email) return;
+
   const now = new Date();
   let changed = false;
+
   for(let dayOffset = 0; dayOffset <= 1; dayOffset++){
-    const d = new Date(now); d.setDate(now.getDate() + dayOffset); d.setHours(0,0,0,0);
+    const d = new Date(now);
+    d.setDate(now.getDate() + dayOffset);
+    d.setHours(0,0,0,0);
     const ds = dStr(d);
     const isWEDay = d.getDay() === 0 || d.getDay() === 6;
+
     const bookingsForDay = getAllBookingsForDay(ds, isWEDay);
+
+    // Evitar doble envío si el mismo curso aparece en básica y media al mismo horario
     const sentDedup = new Set();
+
     bookingsForDay.forEach(item => {
       const [yr, mo, dy2] = ds.split('-').map(Number);
       const [h, m] = item.bl.start.split(':').map(Number);
       const classStart = new Date(yr, mo - 1, dy2, h, m, 0, 0);
-      const avisos = [{ mins:1, suffix:'__1min' }];
-      if(cfg.minutes && cfg.minutes > 1) avisos.push({ mins:cfg.minutes, suffix:`__${cfg.minutes}min` });
+
+      const avisos = [{ mins: 1, suffix: '__1min' }];
+      if(cfg.minutes && cfg.minutes > 1){
+        avisos.push({ mins: cfg.minutes, suffix: `__${cfg.minutes}min` });
+      }
+
       avisos.forEach(({ mins, suffix }) => {
         const notifKey = item.key + suffix;
         if(data.notified[notifKey]) return;
+
+        // Clave de dedup: mismo curso + mismo día + mismo inicio + mismo aviso
         const deduKey = `${item.bk.course}||${ds}||${item.bl.start}||${suffix}`;
-        if(sentDedup.has(deduKey)){ data.notified[notifKey]='dedup_'+Date.now(); changed=true; return; }
+        if(sentDedup.has(deduKey)){
+          data.notified[notifKey] = 'dedup_' + Date.now();
+          changed = true;
+          return;
+        }
+
         const sendAt   = new Date(classStart.getTime() - mins * 60000);
+        // Ventana generosa: acepta hasta 15 min después del inicio
+        // (cubre reactivación de pestaña o apertura tardía de la web)
         const expireAt = new Date(classStart.getTime() + 15 * 60000);
+
         if(now >= sendAt && now < expireAt){
-          sentDedup.add(deduKey); data.notified[notifKey]=Date.now(); changed=true;
-          fireNotif(item, mins, ds); addNotifLog(`🔔 Aviso ${mins}min: ${item.bk.course} @ ${toAmPm(item.bl.start)}`, 'ok');
+          sentDedup.add(deduKey);
+          data.notified[notifKey] = Date.now();
+          changed = true;
+          fireNotif(item, mins, ds);
+          addNotifLog(`🔔 Aviso ${mins}min: ${item.bk.course} @ ${toAmPm(item.bl.start)}`, 'ok');
         } else if(now >= expireAt){
-          data.notified[notifKey]='missed_'+Date.now(); changed=true;
+          data.notified[notifKey] = 'missed_' + Date.now();
+          changed = true;
+          addNotifLog(`⚠️ Perdido: ${item.bk.course} @ ${toAmPm(item.bl.start)} (ventana expiró)`, 'warn');
         }
       });
     });
   }
+
   if(changed) saveData();
 }
 
+// Obtiene todos los bookings para un día específico (semana o fin de semana)
 function getAllBookingsForDay(ds, isWEDay) {
   const items = [];
   ['basica','media'].forEach(lv => {
-    const blocks = getBlocks(lv);
+    const blocks = isWEDay ? getWEBlocks(lv) : getBlocks(lv);
     if(!blocks) return;
     blocks.forEach((bl, bi) => {
       if(bl.isBreak) return;
-      const key = slotKey(ds, lv==='basica'?'b':'m', bi);
-      const bk = data.bookings[key]; if(!bk) return;
+      const key = isWEDay
+        ? weSlotKey(ds, lv, bi)
+        : slotKey(ds, lv==='basica'?'b':'m', bi);
+      const bk = data.bookings[key];
+      if(!bk) return;
       items.push({ key, bk, bl, bi, lv, ds });
     });
   });
+  // Ordenar por hora
   items.sort((a,b) => a.bl.start.localeCompare(b.bl.start));
   return items;
 }
 
+// Dispara la notificación (browser + email via EmailJS + GAS fallback)
 function fireNotif(item, minsAntes, ds) {
   const lv      = item.lv === 'basica' ? 'Educación Básica' : 'Educación Media';
   const es1min  = minsAntes === 1;
   const horario = `${toAmPm(item.bl.start)} – ${toAmPm(item.bl.end)}`;
-  const fecha   = (() => { try { const [y,m,d2]=ds.split('-').map(Number); return new Date(y,m-1,d2).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long',year:'numeric'}); } catch(e){ return ds; } })();
-  const asunto  = es1min ? `🚨 ¡Abrir Taller AHORA! — ${item.bk.course} (${toAmPm(item.bl.start)})` : `⏰ Faltan ${minsAntes} min — ${item.bk.course} (${toAmPm(item.bl.start)})`;
+  const fecha   = (() => {
+    try {
+      const [y,m,d2] = ds.split('-').map(Number);
+      return new Date(y,m-1,d2).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+    } catch(e){ return ds; }
+  })();
+
+  const asunto = es1min
+    ? `🚨 ¡Abrir Taller AHORA! — ${item.bk.course} (${toAmPm(item.bl.start)})`
+    : `⏰ Faltan ${minsAntes} min — ${item.bk.course} (${toAmPm(item.bl.start)})`;
+
+  // Texto plano (para EmailJS template {{mensaje}})
   const mensajeTxt = es1min
-    ? `¡ES HORA DE ABRIR EL TALLER!\n\nCurso: ${item.bk.course}\nNivel: ${lv}\nHorario: ${horario}\nProfesor: ${item.bk.teacher||'—'}\nFecha: ${fecha}\nEstablecimiento: ${cfg.schoolName}`
-    : `Recordatorio: faltan ${minsAntes} minutos.\n\nCurso: ${item.bk.course}\nNivel: ${lv}\nHorario: ${horario}\nProfesor: ${item.bk.teacher||'—'}\nFecha: ${fecha}\nEstablecimiento: ${cfg.schoolName}`;
-  if('Notification' in window && Notification.permission==='granted'){
-    try { new Notification(asunto, { body:`${lv} · ${horario}`, icon:'/favicon.ico' }); } catch(e){}
+    ? `¡ES HORA DE ABRIR EL TALLER!\n\nCurso: ${item.bk.course}\nNivel: ${lv}\nHorario: ${horario}\nProfesor: ${item.bk.teacher||'—'}\nFecha: ${fecha}\nEstablecimiento: ${cfg.schoolName}\n\n👉 Ve a abrir el laboratorio AHORA.`
+    : `Recordatorio: faltan ${minsAntes} minutos para la clase.\n\nCurso: ${item.bk.course}\nNivel: ${lv}\nHorario: ${horario}\nProfesor: ${item.bk.teacher||'—'}\nFecha: ${fecha}\nEstablecimiento: ${cfg.schoolName}\n\n🕐 Prepara todo con anticipación.`;
+
+  // HTML enriquecido (para template {{mensaje_html}} si lo tienes)
+  const color = es1min ? '#dc2626' : '#1a56db';
+  const emoji = es1min ? '🚨' : '⏰';
+  const mensajeHtml = `
+<div style="font-family:system-ui,sans-serif;max-width:500px;margin:0 auto">
+  <div style="background:${color};color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;text-align:center">
+    <div style="font-size:32px">${emoji}</div>
+    <div style="font-size:18px;font-weight:700;margin-top:6px">${es1min?'¡Abre el Taller AHORA!':'Recordatorio de Clase'}</div>
+    ${es1min?'':'<div style="font-size:13px;opacity:.85;margin-top:2px">Faltan '+minsAntes+' minutos</div>'}
+  </div>
+  <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:20px;border-radius:0 0 10px 10px">
+    <table style="width:100%;border-collapse:collapse;font-size:14px">
+      <tr><td style="padding:6px 0;color:#6b7280;width:110px">📚 Curso</td><td style="padding:6px 0;font-weight:600;color:#111827">${item.bk.course}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280">🎓 Nivel</td><td style="padding:6px 0;color:#374151">${lv}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280">🕐 Horario</td><td style="padding:6px 0;font-weight:600;color:#1a56db">${horario}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280">👤 Profesor</td><td style="padding:6px 0;color:#374151">${item.bk.teacher||'—'}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280">📅 Fecha</td><td style="padding:6px 0;color:#374151">${fecha}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280">🏫 Colegio</td><td style="padding:6px 0;color:#374151">${cfg.schoolName}</td></tr>
+    </table>
+    ${es1min?'<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:12px;margin-top:14px;color:#dc2626;font-weight:600;text-align:center">👉 Dirígete al laboratorio inmediatamente</div>':''}
+  </div>
+  <div style="text-align:center;font-size:11px;color:#9ca3af;margin-top:10px">Taller de Computación · ${cfg.schoolName}</div>
+</div>`.trim();
+
+  // Notificación del navegador
+  if('Notification' in window && Notification.permission === 'granted'){
+    try {
+      new Notification(asunto, {
+        body: `${lv} · ${horario}${item.bk.teacher ? ' · ' + item.bk.teacher : ''}`,
+        icon: '/favicon.ico'
+      });
+    } catch(e) { console.warn('[Browser Notif]', e); }
   }
-  sendEmail(item, asunto, mensajeTxt, mensajeTxt, 0);
+
+  // Enviar email (EmailJS con fallback a GAS)
+  sendEmail(item, asunto, mensajeTxt, mensajeHtml, 0);
 }
 
-function sendEmail(item, asunto, mensajeTxt, mensajeHtml, retryCount=0) {
-  if(!cfg||!cfg.email){ addNotifLog('❌ Sin correo configurado', 'err'); return; }
-  const lv2 = item.lv==='basica'?'Educación Básica':'Educación Media';
+function sendEmail(item, asunto, mensajeTxt, mensajeHtml, retryCount = 0) {
+  if(!cfg || !cfg.email) {
+    addNotifLog('❌ Sin correo configurado', 'err');
+    return;
+  }
+  // Compatibilidad: si se llama con 4 args sin HTML
+  if(typeof mensajeHtml === 'number'){ retryCount = mensajeHtml; mensajeHtml = mensajeTxt; }
+  if(!mensajeHtml) mensajeHtml = mensajeTxt;
+
+  const lv2    = item.lv === 'basica' ? 'Educación Básica' : 'Educación Media';
   const horario = `${toAmPm(item.bl.start)} – ${toAmPm(item.bl.end)}`;
+
+  // Parámetros exhaustivos — cubre CUALQUIER naming del template EmailJS
   const params = {
-    to_email:cfg.email, to_name:cfg.schoolName, reply_to:cfg.email, from_name:'Taller de Computación',
-    subject:asunto, asunto, titulo:asunto, message:mensajeTxt, mensaje:mensajeTxt, body:mensajeTxt,
-    message_html:mensajeHtml, mensaje_html:mensajeHtml,
-    curso:item.bk.course, course:item.bk.course, profesor:item.bk.teacher||'—', teacher:item.bk.teacher||'—',
-    nivel:lv2, level:lv2, horario, hora:horario, fecha:item.ds, date:item.ds,
-    name:cfg.schoolName, school:cfg.schoolName, colegio:cfg.schoolName, establecimiento:cfg.schoolName
+    to_email:      cfg.email,
+    to_name:       cfg.schoolName,
+    reply_to:      cfg.email,
+    from_name:     'Taller de Computación',
+    // Asunto / subject (distintos nombres según template)
+    subject:       asunto,
+    asunto:        asunto,
+    titulo:        asunto,
+    // Cuerpo del mensaje
+    message:       mensajeTxt,
+    mensaje:       mensajeTxt,
+    body:          mensajeTxt,
+    message_html:  mensajeHtml,
+    mensaje_html:  mensajeHtml,
+    html_message:  mensajeHtml,
+    // Datos de la clase
+    curso:         item.bk.course,
+    course:        item.bk.course,
+    clase:         item.bk.course,
+    profesor:      item.bk.teacher || '—',
+    teacher:       item.bk.teacher || '—',
+    nivel:         lv2,
+    level:         lv2,
+    horario,
+    hora:          horario,
+    time:          horario,
+    fecha:         item.ds,
+    date:          item.ds,
+    fecha_hora:    `${item.ds} | ${horario}`,
+    // Establecimiento
+    name:          cfg.schoolName,
+    school:        cfg.schoolName,
+    colegio:       cfg.schoolName,
+    establecimiento: cfg.schoolName
   };
-  if(!ejsReady){ if(retryCount<3){ setTimeout(()=>sendEmail(item,asunto,mensajeTxt,mensajeHtml,retryCount+1),2000); } else { sendNotifViaGAS(item,asunto,mensajeTxt); } return; }
+
+  if(!ejsReady) {
+    if(retryCount < 3) {
+      addNotifLog(`⏳ EmailJS no listo — reintentando en 2s (${retryCount+1}/3)`, 'warn');
+      setTimeout(() => sendEmail(item, asunto, mensajeTxt, mensajeHtml, retryCount+1), 2000);
+    } else {
+      addNotifLog('⚠️ EmailJS no disponible — enviando vía GAS', 'warn');
+      sendNotifViaGAS(item, asunto, mensajeTxt);
+    }
+    return;
+  }
+
   emailjs.send(EJS.serviceId, EJS.templateId, params)
-    .then(()=>addNotifLog(`✅ Email enviado: ${item.bk.course} → ${cfg.email}`, 'ok'))
-    .catch(e=>{ const em=e.status?`HTTP ${e.status}`:String(e); addNotifLog(`❌ EmailJS: ${em}`, 'err'); if(retryCount<2){ setTimeout(()=>sendEmail(item,asunto,mensajeTxt,mensajeHtml,retryCount+1),4000); } else { sendNotifViaGAS(item,asunto,mensajeTxt); } });
+    .then(() => {
+      addNotifLog(`✅ Email enviado: ${item.bk.course} → ${cfg.email}`, 'ok');
+    })
+    .catch(e => {
+      const errMsg = e.status ? `HTTP ${e.status}: ${e.text||'error'}` : String(e);
+      addNotifLog(`❌ EmailJS error (intento ${retryCount+1}): ${errMsg}`, 'err');
+      if(retryCount < 2) {
+        setTimeout(() => sendEmail(item, asunto, mensajeTxt, mensajeHtml, retryCount+1), 4000);
+      } else {
+        addNotifLog('⚠️ EmailJS falló — usando GAS como respaldo', 'warn');
+        sendNotifViaGAS(item, asunto, mensajeTxt);
+      }
+    });
 }
 
-function sendNotifViaGAS(item,asunto,mensaje){
-  if(!GAS_URL||!cfg) return;
-  const payload={action:'sendEmail',to:cfg.email,subject:asunto,body:mensaje,course:item.bk.course,teacher:item.bk.teacher||'—',level:item.lv,startTime:item.bl.start,endTime:item.bl.end,ds:item.ds,schoolName:cfg.schoolName};
-  fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-    .then(r=>r.ok?r.json():Promise.reject('HTTP '+r.status))
-    .then(()=>addNotifLog(`✅ Email vía GAS: ${item.bk.course}`, 'ok'))
-    .catch(()=>{ fetch(GAS_URL,{method:'POST',mode:'no-cors',body:JSON.stringify(payload)}).catch(()=>{}); addNotifLog('📧 Email GAS fallback (no-cors)', 'warn'); });
+function sendNotifViaGAS(item, asunto, mensaje){
+  if(!GAS_URL || !cfg) return;
+  const payload = {
+    action: 'sendEmail',
+    to: cfg.email,
+    subject: asunto,
+    body: mensaje,
+    course: item.bk.course,
+    teacher: item.bk.teacher || '—',
+    level: item.lv,
+    startTime: item.bl.start,
+    endTime: item.bl.end,
+    ds: item.ds,
+    schoolName: cfg.schoolName
+  };
+  fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) })
+    .then(r => r.ok ? r.json() : Promise.reject('HTTP ' + r.status))
+    .then(() => addNotifLog(`✅ Email enviado vía GAS (fallback): ${item.bk.course}`, 'ok'))
+    .catch(() => {
+      fetch(GAS_URL, { method:'POST', mode:'no-cors', body: JSON.stringify(payload) }).catch(()=>{});
+      addNotifLog('📧 Email GAS fallback enviado (no-cors)', 'warn');
+    });
 }
 
+// ── TEST DE CORREO ──
 function testEmail(){
   if(!cfg||!cfg.email){ showToast('Configura tu correo primero'); return; }
-  const ahora = new Date().toLocaleString('es-CL');
-  const asunto = `✅ PRUEBA — Taller de Computación (${cfg.schoolName})`;
-  const msg = `Correo de prueba enviado el ${ahora}.\n\nEstablecimiento: ${cfg.schoolName}\nCorreo: ${cfg.email}`;
-  const params = { to_email:cfg.email, to_name:cfg.schoolName, from_name:'Taller de Computación', subject:asunto, asunto, message:msg, mensaje:msg, body:msg, curso:'✅ CORREO DE PRUEBA', nivel:'Sistema de alertas', horario:ahora, name:cfg.schoolName, school:cfg.schoolName };
+
+  const ahora    = new Date().toLocaleString('es-CL');
+  const asunto   = `✅ PRUEBA — Taller de Computación (${cfg.schoolName})`;
+  const mensajeTxt = `Correo de prueba enviado el ${ahora}.\n\nEstablecimiento: ${cfg.schoolName}\nCorreo: ${cfg.email}\nAviso configurado: ${cfg.minutes > 0 ? cfg.minutes + ' min antes' : 'Solo 1 min'}\n\nSi recibes este correo, el sistema funciona correctamente.\n\n🖥️ Sistema de Gestión de Laboratorio`;
+  const mensajeHtml = `
+<div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
+  <div style="background:#059669;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;text-align:center">
+    <div style="font-size:32px">✅</div>
+    <div style="font-size:17px;font-weight:700;margin-top:6px">Sistema funcionando correctamente</div>
+  </div>
+  <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:20px;border-radius:0 0 10px 10px">
+    <table style="width:100%;border-collapse:collapse;font-size:14px">
+      <tr><td style="padding:5px 0;color:#6b7280;width:110px">🏫 Colegio</td><td style="padding:5px 0;font-weight:600">${cfg.schoolName}</td></tr>
+      <tr><td style="padding:5px 0;color:#6b7280">📧 Correo</td><td style="padding:5px 0">${cfg.email}</td></tr>
+      <tr><td style="padding:5px 0;color:#6b7280">⏰ Aviso</td><td style="padding:5px 0">${cfg.minutes > 0 ? cfg.minutes + ' min antes + 1 min' : 'Solo 1 min antes'}</td></tr>
+      <tr><td style="padding:5px 0;color:#6b7280">📅 Enviado</td><td style="padding:5px 0">${ahora}</td></tr>
+    </table>
+    <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:12px;margin-top:14px;color:#065f46;font-size:13px">
+      ✔ Si recibes este correo, las alertas automáticas llegarán correctamente antes de cada clase.
+    </div>
+  </div>
+</div>`.trim();
+
+  const params = {
+    to_email:      cfg.email,
+    to_name:       cfg.schoolName,
+    reply_to:      cfg.email,
+    from_name:     'Taller de Computación',
+    subject:       asunto,
+    asunto:        asunto,
+    titulo:        asunto,
+    message:       mensajeTxt,
+    mensaje:       mensajeTxt,
+    body:          mensajeTxt,
+    message_html:  mensajeHtml,
+    mensaje_html:  mensajeHtml,
+    html_message:  mensajeHtml,
+    curso:         '✅ CORREO DE PRUEBA',
+    profesor:      cfg.schoolName,
+    nivel:         'Sistema de alertas',
+    horario:       ahora,
+    hora:          ahora,
+    fecha:         ahora,
+    name:          cfg.schoolName,
+    school:        cfg.schoolName,
+    colegio:       cfg.schoolName,
+    establecimiento: cfg.schoolName
+  };
+
   showToast('📧 Enviando correo de prueba…', 2500);
-  if(!ejsReady){ sendTestViaGAS(); return; }
+
+  function tryViaGASFallback(ejsError){
+    if(ejsError) addNotifLog(`⚠️ EmailJS: ${ejsError} — intentando GAS…`, 'warn');
+    sendTestViaGAS();
+  }
+
+  if(!ejsReady){
+    addNotifLog('⚠️ EmailJS no listo — enviando vía GAS', 'warn');
+    sendTestViaGAS();
+    return;
+  }
+
   emailjs.send(EJS.serviceId, EJS.templateId, params)
-    .then(()=>{ showToast('✅ Correo de prueba enviado.', 6000); addNotifLog(`✅ Prueba → ${cfg.email}`, 'ok'); renderNotifLog(); })
-    .catch(()=>sendTestViaGAS());
-}
-function sendTestViaGAS(){
-  if(!GAS_URL||!cfg) return;
-  const payload={action:'sendTestEmail',cfg:{email:cfg.email,schoolName:cfg.schoolName,minutes:cfg.minutes}};
-  fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-    .then(r=>r.ok?r.json():Promise.reject(''))
-    .then(()=>{ showToast('✅ Correo enviado vía GAS.', 6000); addNotifLog(`✅ Prueba GAS → ${cfg.email}`, 'ok'); renderNotifLog(); })
-    .catch(()=>{ fetch(GAS_URL,{method:'POST',mode:'no-cors',body:JSON.stringify(payload)}).catch(()=>{}); showToast('📧 Solicitud enviada. Revisa tu bandeja.', 6000); });
+    .then(() => {
+      showToast('✅ Correo de prueba enviado. Revisa tu bandeja.', 6000);
+      addNotifLog(`✅ Prueba EmailJS → ${cfg.email}`, 'ok');
+      renderNotifLog();
+    })
+    .catch(e => {
+      const errMsg = e.status ? `HTTP ${e.status}: ${e.text||''}` : String(e);
+      tryViaGASFallback(errMsg);
+    });
 }
 
+function sendTestViaGAS(){
+  if(!GAS_URL || !cfg) return;
+  const payload = {
+    action: 'sendTestEmail',
+    cfg: { email: cfg.email, schoolName: cfg.schoolName, minutes: cfg.minutes }
+  };
+  fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) })
+    .then(r => r.ok ? r.json() : Promise.reject('HTTP ' + r.status))
+    .then(d => {
+      showToast('✅ Correo de prueba enviado vía GAS. Revisa tu bandeja.', 6000);
+      addNotifLog(`✅ Prueba GAS enviada a ${cfg.email}`, 'ok');
+      renderNotifLog();
+    })
+    .catch(() => {
+      // no-cors fallback
+      fetch(GAS_URL, { method:'POST', mode:'no-cors', body: JSON.stringify(payload) }).catch(()=>{});
+      showToast('📧 Solicitud enviada (sin confirmación). Revisa tu bandeja en ~1 min.', 6000);
+      addNotifLog('📧 Prueba enviada en no-cors (sin confirmación)', 'warn');
+      renderNotifLog();
+    });
+}
+
+// ── SIMULACRO ──
+function runSimulacro(){
+  if(!cfg||!cfg.email){ showToast('Configura tu correo primero'); return; }
+  const dayEl  = document.getElementById('sim_day');
+  const timeEl = document.getElementById('sim_time');
+  const minsEl = document.getElementById('sim_mins');
+  if(!dayEl||!timeEl){ showToast('Selecciona día y hora'); return; }
+  const simTime = timeEl.value;
+  if(!simTime){ showToast('Ingresa la hora'); return; }
+  const simMins = parseInt(minsEl.value) || 1;
+  const fakeItem = {
+    key: 'sim_' + Date.now(),
+    bk: { course: '🧪 SIMULACRO DE PRUEBA', teacher: 'Sistema', level: 'basica' },
+    bl: { start: simTime, end: simTime, label: 'Simulacro' },
+    lv: 'basica',
+    ds: dayEl.value || dStr(new Date())
+  };
+  showToast(`🧪 Enviando simulacro (${simMins}min)…`, 3000);
+  addNotifLog(`🧪 Simulacro: ${simTime} — aviso ${simMins}min`, 'ok');
+  fireNotif(fakeItem, simMins, fakeItem.ds);
+}
+
+
 // ══════════════════════════════════════════
-// SEMANA VIEW
+// HELPER: agrupa clases del mismo curso/nivel/hora por día
+// Combina bloques contiguos del mismo curso en un rango de hora
+// Elimina filas duplicadas (mismo curso + mismo bloque exacto)
 // ══════════════════════════════════════════
 function mergeClasesDia(clases){
-  const seen = new Map();
+  // 1. Deduplicar: si mismo curso+nivel tienen exactamente el mismo start/end (básica Y media al mismo horario), unir en una sola fila
+  const seen = new Map(); // key: course|start|end → primer item
   const deduped = [];
   clases.forEach(c => {
     const k = `${c.bk.course}||${c.bl.start}||${c.bl.end}`;
-    if(!seen.has(k)){ seen.set(k,c); deduped.push({...c,_niveles:[c.lv]}); }
-    else { const ex=deduped.find(x=>`${x.bk.course}||${x.bl.start}||${x.bl.end}`===k); if(ex&&!ex._niveles.includes(c.lv)) ex._niveles.push(c.lv); }
+    if(!seen.has(k)){
+      seen.set(k, c);
+      deduped.push({...c, _niveles: [c.lv]});
+    } else {
+      // Agregar nivel al item ya existente
+      const existing = deduped.find(x => `${x.bk.course}||${x.bl.start}||${x.bl.end}` === k);
+      if(existing && !existing._niveles.includes(c.lv)) existing._niveles.push(c.lv);
+    }
   });
-  const merged=[];
-  deduped.forEach(c=>{
-    const last=merged[merged.length-1];
-    if(last && last.bk.course===c.bk.course && last.bk.teacher===c.bk.teacher){
-      if(c.bl.start < last._endTime) return;
-      last._endTime=c.bl.end; last._niveles=[...new Set([...last._niveles,...c._niveles])];
-      if(c.tk==='no') last.tk='no'; else if(c.tk==='ok' && last.tk!=='no') last.tk='ok';
-    } else { merged.push({...c,_startTime:c.bl.start,_endTime:c.bl.end}); }
+
+  // 2. Agrupar bloques consecutivos del mismo curso en un rango horario
+  const merged = [];
+  deduped.forEach(c => {
+    const last = merged[merged.length - 1];
+    if(last && last.bk.course === c.bk.course && last.bk.teacher === c.bk.teacher){
+      // Extender el rango de hora
+      if(c.bl.start < last._endTime) return; // subsumed, skip
+      last._endTime = c.bl.end;
+      last._niveles = [...new Set([...last._niveles, ...c._niveles])];
+      // ticket: si alguno es 'no', predomina; si alguno es 'ok', ok; sino null
+      if(c.tk === 'no') last.tk = 'no';
+      else if(c.tk === 'ok' && last.tk !== 'no') last.tk = 'ok';
+    } else {
+      merged.push({...c, _startTime: c.bl.start, _endTime: c.bl.end});
+    }
   });
   return merged;
 }
 
+// ══════════════════════════════════════════
+// VISTA SEMANA COMPLETA
+// ══════════════════════════════════════════
 function renderSemanaView(dates, datesWE){
   const s=document.getElementById('semanaView'); if(!s) return;
   const allDates=[...dates,...(datesWE||[])];
   const f=dates[0],l=dates[4];
   const wl=`${f.getDate()}/${f.getMonth()+1} — ${l.getDate()}/${l.getMonth()+1}/${l.getFullYear()}`;
   const byDay=allDates.map(d=>{
-    const ds=dStr(d); const isWEDay=d.getDay()===0||d.getDay()===6;
-    const clases=getAllBookingsForDay(ds,isWEDay).map(item=>({...item,tk:data.tickets[item.key]}));
+    const ds=dStr(d);
+    const dayOfWeek=d.getDay();
+    const isWEDay=dayOfWeek===0||dayOfWeek===6;
+    const clases=getAllBookingsForDay(ds, isWEDay).map(item=>({...item, tk: data.tickets[item.key]}));
     return {d,ds,clases};
   });
   const total=byDay.reduce((s,dy)=>s+dy.clases.length,0);
@@ -1912,9 +2582,9 @@ function renderSemanaView(dates, datesWE){
   let html=`
     <div class="card" style="padding:10px 12px;margin-bottom:8px">
       <div class="week-nav">
-        <button onclick="${window._isReadOnly?'roChangeWeek(-1)':'changeWeek(-1)'}">← Anterior</button>
+        <button onclick="changeWeek(-1)">← Anterior</button>
         <span style="font-size:14px">${wl}</span>
-        <button onclick="${window._isReadOnly?'roChangeWeek(1)':'changeWeek(1)'}">Siguiente →</button>
+        <button onclick="changeWeek(1)">Siguiente →</button>
       </div>
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px">
         <div style="background:#eff6ff;border-radius:8px;padding:10px;text-align:center"><div style="font-size:22px;font-weight:800;color:#1a56db">${total}</div><div style="font-size:11px;color:#3b82f6">Total</div></div>
@@ -1923,13 +2593,15 @@ function renderSemanaView(dates, datesWE){
         <div style="background:#fefce8;border-radius:8px;padding:10px;text-align:center"><div style="font-size:22px;font-weight:800;color:#d97706">${pend}</div><div style="font-size:11px;color:#fbbf24">Pendientes</div></div>
       </div>
     </div>`;
+
   if(!total){
     html+=`<div class="card"><p style="font-size:13px;color:var(--tx3);text-align:center;padding:20px 0">Sin clases agendadas esta semana.</p></div>`;
   } else {
     byDay.forEach(({d,clases})=>{
       if(!clases.length) return;
       const fd=d.toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'});
-      const esHoy=isToday(d); const isWE=d.getDay()===0||d.getDay()===6;
+      const esHoy=isToday(d);
+      const isWE=d.getDay()===0||d.getDay()===6;
       const headerBg=esHoy?'var(--blue)':isWE?'#7c3aed':'#f9fafb';
       const headerTxt=esHoy||isWE?'#fff':'var(--tx2)';
       html+=`<div class="card" style="padding:0;overflow:hidden;margin-bottom:8px">
@@ -1937,26 +2609,31 @@ function renderSemanaView(dates, datesWE){
           <span style="font-size:13px;font-weight:700;color:${headerTxt}">${fd.charAt(0).toUpperCase()+fd.slice(1)}${esHoy?' 🟢':''}</span>
           <span style="font-size:11px;font-weight:600;color:${esHoy||isWE?'rgba(255,255,255,.7)':'var(--tx3)'}">${clases.length} clase${clases.length>1?'s':''}</span>
         </div>`;
-      mergeClasesDia(clases).forEach((c,ci)=>{
+      const clasesMerged = mergeClasesDia(clases);
+      clasesMerged.forEach((c,ci)=>{
         const tk=c.tk;
         const stc=tk==='ok'?'#059669':tk==='no'?'#dc2626':'#d97706';
         const stl=tk==='ok'?'✓ Asistió':tk==='no'?'✕ No asistió':'⏳ Pendiente';
         const stBg=tk==='ok'?'#f0fdf4':tk==='no'?'#fef2f2':'#fefce8';
-        const lvColor=c._niveles&&c._niveles.length>1?'linear-gradient(var(--blue),var(--green))':c.lv==='basica'?'var(--blue)':'var(--green)';
-        const startT=toAmPm(c._startTime||c.bl.start), endT=toAmPm(c._endTime||c.bl.end);
-        html+=`<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:${ci<mergeClasesDia(clases).length-1?'1px solid var(--gray-bd)':'none'};background:#fff">
+        const lvColor = c._niveles&&c._niveles.length>1?'linear-gradient(var(--blue),var(--green))':c.lv==='basica'?'var(--blue)':'var(--green)';
+        const startT = toAmPm(c._startTime||c.bl.start);
+        const endT   = toAmPm(c._endTime||c.bl.end);
+        html+=`<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:${ci<clasesMerged.length-1?'1px solid var(--gray-bd)':'none'};background:#fff">
           <div style="width:3px;height:40px;border-radius:2px;background:${lvColor};flex-shrink:0"></div>
-          <div style="min-width:72px"><div style="font-size:11px;font-weight:700;font-family:'DM Mono',monospace;color:var(--tx2)">${startT}</div><div style="font-size:10px;color:var(--tx3)">→ ${endT}</div></div>
+          <div style="min-width:72px">
+            <div style="font-size:11px;font-weight:700;font-family:'DM Mono',monospace;color:var(--tx2)">${startT}</div>
+            <div style="font-size:10px;color:var(--tx3)">→ ${endT}</div>
+          </div>
           <div style="flex:1;min-width:0">
             <div style="font-size:13px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.bk.course)}</div>
             ${c.bk.teacher?`<div style="font-size:11px;color:var(--tx3)">Prof. ${esc(c.bk.teacher)}</div>`:''}
           </div>
           <div style="text-align:right;flex-shrink:0">
             <div style="background:${stBg};color:${stc};padding:3px 8px;border-radius:20px;font-size:11px;font-weight:700">${stl}</div>
-            ${!window._isReadOnly?`<div style="display:flex;gap:4px;margin-top:4px;justify-content:flex-end">
+            <div style="display:flex;gap:4px;margin-top:4px;justify-content:flex-end">
               <button class="tbtn tok ${tk==='ok'?'on':''}" onclick="tick('${c.key}','ok')" style="height:18px;font-size:9px;padding:0 6px">✓</button>
               <button class="tbtn tno ${tk==='no'?'on':''}" onclick="tick('${c.key}','no')" style="height:18px;font-size:9px;padding:0 6px">✕</button>
-            </div>`:''}
+            </div>
           </div>
         </div>`;
       });
@@ -1967,7 +2644,7 @@ function renderSemanaView(dates, datesWE){
 }
 
 // ══════════════════════════════════════════
-// NOTAS
+// NOTAS (MEJORADO)
 // ══════════════════════════════════════════
 let _notesSaveTimer=null;
 const NOTA_COLORS=['#fefce8','#f0fdf4','#eff6ff','#fdf4ff','#fff7ed','#fef2f2'];
@@ -1976,50 +2653,115 @@ const NOTA_COLOR_NAMES=['Amarillo','Verde','Azul','Violeta','Naranja','Rojo'];
 function renderNotas(){
   const s=document.getElementById('notasView'); if(!s) return;
   const notesList=Object.entries(data.notes||{}).sort((a,b)=>b[1].updatedAt-a[1].updatedAt);
-  const pinned=notesList.filter(([,n])=>n.pinned);
-  const unpinned=notesList.filter(([,n])=>!n.pinned);
+  const pinned  = notesList.filter(([,n])=>n.pinned);
+  const unpinned= notesList.filter(([,n])=>!n.pinned);
   const total=notesList.length;
   const withBody=notesList.filter(([,n])=>n.body&&n.body.trim()).length;
-  const renderGroup=(list,label)=>list.length===0?'':`
+
+  const renderGroup=(list,label)=> list.length===0?'':`
     <div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin:10px 0 6px;padding:0 2px">${label}</div>
-    <div class="notas-grid">${list.map(([nid,nota])=>{
-      const color=nota.color||NOTA_COLORS[0];
-      const wordsCount=(nota.body||'').trim().split(/\s+/).filter(Boolean).length;
-      const ts=nota.updatedAt?new Date(nota.updatedAt).toLocaleString('es-CL',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Nueva';
-      return `<div class="nota-card2" id="nota_${nid}" style="background:${color}">
-        <div class="nota2-toolbar">
-          <button class="nota2-pin ${nota.pinned?'on':''}" onclick="toggleNotaPin('${nid}')">📌</button>
-          <div class="nota2-colors">${NOTA_COLORS.map((c,ci)=>`<button class="nota2-color-dot ${nota.color===c||(!nota.color&&ci===0)?'sel':''}" style="background:${c}" onclick="setNotaColor('${nid}','${c}')" title="${NOTA_COLOR_NAMES[ci]}"></button>`).join('')}</div>
-          <button class="nota-del" onclick="deleteNota('${nid}')">🗑️</button>
-        </div>
-        <input class="nota-title-inp2" placeholder="Título..." value="${esc(nota.title||'')}" oninput="scheduleNotaSave('${nid}','title',this.value)" style="background:transparent"/>
-        <textarea class="nota-body2" placeholder="Escribe tu nota aquí..." oninput="scheduleNotaSave('${nid}','body',this.value)" style="background:transparent">${esc(nota.body||'')}</textarea>
-        <div class="nota2-footer"><span class="nota2-meta">${ts}</span><span class="nota2-words">${wordsCount} palabras</span></div>
-      </div>`;
-    }).join('')}</div>`;
+    <div class="notas-grid">
+      ${list.map(([nid,nota])=>{
+        const color=nota.color||NOTA_COLORS[0];
+        const wordsCount=(nota.body||'').trim().split(/\s+/).filter(Boolean).length;
+        const ts=nota.updatedAt?new Date(nota.updatedAt).toLocaleString('es-CL',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Nueva';
+        return `<div class="nota-card2" id="nota_${nid}" style="background:${color};border-color:${color==='#fefce8'?'#fde047':color==='#f0fdf4'?'#86efac':color==='#eff6ff'?'#93c5fd':color==='#fdf4ff'?'#d8b4fe':color==='#fff7ed'?'#fdba74':'#fca5a5'}">
+          <div class="nota2-toolbar">
+            <button class="nota2-pin ${nota.pinned?'on':''}" onclick="toggleNotaPin('${nid}')" title="${nota.pinned?'Desfijar':'Fijar'}">📌</button>
+            <div class="nota2-colors">
+              ${NOTA_COLORS.map((c,ci)=>`<button class="nota2-color-dot ${nota.color===c||(!nota.color&&ci===0)?'sel':''}" style="background:${c};border-color:${ci===0?'#fde047':ci===1?'#86efac':ci===2?'#93c5fd':ci===3?'#d8b4fe':ci===4?'#fdba74':'#fca5a5'}" onclick="setNotaColor('${nid}','${c}')" title="${NOTA_COLOR_NAMES[ci]}"></button>`).join('')}
+            </div>
+            <button class="nota-copy-btn" onclick="copyNota('${nid}')" title="Copiar nota">⎘</button>
+            <button class="nota-del" onclick="deleteNota('${nid}')" title="Eliminar">🗑️</button>
+          </div>
+          <input class="nota-title-inp2" placeholder="Título..." value="${esc(nota.title||'')}" oninput="scheduleNotaSave('${nid}','title',this.value)" style="background:transparent"/>
+          <textarea class="nota-body2" placeholder="Escribe tu nota aquí..." oninput="scheduleNotaSave('${nid}','body',this.value)" style="background:transparent">${esc(nota.body||'')}</textarea>
+          <div class="nota2-footer">
+            <span class="nota2-meta">${ts}</span>
+            <span class="nota2-words">${wordsCount} palabra${wordsCount!==1?'s':''}</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
 
   s.innerHTML=`
     <div class="card" style="padding:12px 14px;margin-bottom:10px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div><div style="font-size:14px;font-weight:700;color:var(--tx2)">📝 Notas</div><div style="font-size:11px;color:var(--tx3);margin-top:2px">${total} nota${total!==1?'s':''} · ${withBody} con contenido</div></div>
-        <button class="btn btn-blue" style="padding:7px 14px;font-size:13px" onclick="createNota()">+ Nueva nota</button>
+        <div>
+          <div style="font-size:14px;font-weight:700;color:var(--tx2)">📝 Notas</div>
+          <div style="font-size:11px;color:var(--tx3);margin-top:2px">${total} nota${total!==1?'s':''} · ${withBody} con contenido</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input id="notaSearch" placeholder="🔍 Buscar..." style="padding:7px 11px;font-size:13px;border:1.5px solid var(--gray-bd);border-radius:var(--rs);background:#fff;color:var(--text);font-family:inherit;width:160px" oninput="filterNotas(this.value)"/>
+          <button class="btn btn-blue" style="padding:7px 14px;font-size:13px;white-space:nowrap" onclick="createNota()">+ Nueva nota</button>
+        </div>
       </div>
     </div>
-    <div id="notasListContainer">${total===0?`<div class="card" style="text-align:center;padding:40px 20px"><div style="font-size:40px;margin-bottom:10px">📝</div><div style="font-size:15px;font-weight:600;color:var(--tx2);margin-bottom:16px">Sin notas todavía</div><button class="btn btn-blue" onclick="createNota()">+ Crear primera nota</button></div>`:renderGroup(pinned,'📌 Fijadas')+renderGroup(unpinned,pinned.length?'Otras notas':'Todas las notas')}</div>`;
+    <div id="notasListContainer">
+      ${total===0
+        ? `<div class="card" style="text-align:center;padding:40px 20px">
+            <div style="font-size:40px;margin-bottom:10px">📝</div>
+            <div style="font-size:15px;font-weight:600;color:var(--tx2);margin-bottom:6px">Sin notas todavía</div>
+            <div style="font-size:13px;color:var(--tx3);margin-bottom:16px">Crea tu primera nota con el botón de arriba</div>
+            <button class="btn btn-blue" style="padding:9px 20px" onclick="createNota()">+ Crear primera nota</button>
+          </div>`
+        : renderGroup(pinned,'📌 Fijadas') + renderGroup(unpinned, pinned.length?'Otras notas':'Todas las notas')
+      }
+    </div>`;
 }
+
+function filterNotas(q){
+  const s=document.getElementById('notasView'); if(!s) return;
+  if(!q.trim()){ renderNotas(); return; }
+  const low=q.toLowerCase();
+  const filtered=Object.entries(data.notes||{}).filter(([,n])=>
+    (n.title||'').toLowerCase().includes(low)||(n.body||'').toLowerCase().includes(low)
+  ).sort((a,b)=>b[1].updatedAt-a[1].updatedAt);
+  const cont=document.getElementById('notasListContainer'); if(!cont) return;
+  if(!filtered.length){ cont.innerHTML=`<div class="card" style="text-align:center;padding:24px;color:var(--tx3);font-size:13px">Sin resultados para "${esc(q)}"</div>`; return; }
+  cont.innerHTML=`<div class="notas-grid">${filtered.map(([nid,nota])=>{
+    const color=nota.color||NOTA_COLORS[0];
+    return `<div class="nota-card2" style="background:${color}">
+      <input class="nota-title-inp2" style="background:transparent" value="${esc(nota.title||'')}" oninput="scheduleNotaSave('${nid}','title',this.value)" placeholder="Título..."/>
+      <textarea class="nota-body2" style="background:transparent" oninput="scheduleNotaSave('${nid}','body',this.value)">${esc(nota.body||'')}</textarea>
+    </div>`;
+  }).join('')}</div>`;
+}
+
 function createNota(){
-  const nid='n_'+Date.now(); if(!data.notes) data.notes={};
+  const nid='n_'+Date.now();
+  if(!data.notes) data.notes={};
   data.notes[nid]={title:'',body:'',color:NOTA_COLORS[0],pinned:false,createdAt:Date.now(),updatedAt:Date.now()};
   saveData(); renderNotas();
   setTimeout(()=>{ const ta=document.querySelector(`#nota_${nid} .nota-body2`); if(ta) ta.focus(); },100);
 }
-function toggleNotaPin(nid){ if(!data.notes[nid]) return; data.notes[nid].pinned=!data.notes[nid].pinned; data.notes[nid].updatedAt=Date.now(); saveData(); renderNotas(); }
-function setNotaColor(nid,color){ if(!data.notes[nid]) return; data.notes[nid].color=color; data.notes[nid].updatedAt=Date.now(); saveData(); renderNotas(); }
-function scheduleNotaSave(nid,field,val){ if(!data.notes[nid]) return; data.notes[nid][field]=val; data.notes[nid].updatedAt=Date.now(); clearTimeout(_notesSaveTimer); _notesSaveTimer=setTimeout(()=>{ saveData(); },600); }
-function deleteNota(nid){ if(!confirm('¿Eliminar esta nota?')) return; delete data.notes[nid]; saveData(); renderNotas(); showToast('Nota eliminada'); }
+function toggleNotaPin(nid){
+  if(!data.notes[nid]) return;
+  data.notes[nid].pinned=!data.notes[nid].pinned;
+  data.notes[nid].updatedAt=Date.now();
+  saveData(); renderNotas();
+}
+function setNotaColor(nid,color){
+  if(!data.notes[nid]) return;
+  data.notes[nid].color=color;
+  data.notes[nid].updatedAt=Date.now();
+  saveData(); renderNotas();
+}
+function scheduleNotaSave(nid,field,val){
+  if(!data.notes[nid]) return;
+  data.notes[nid][field]=val; data.notes[nid].updatedAt=Date.now();
+  clearTimeout(_notesSaveTimer);
+  _notesSaveTimer=setTimeout(()=>{ saveData(); },600);
+}
+function deleteNota(nid){
+  if(!confirm('¿Eliminar esta nota?')) return;
+  markDeleted('notes', nid);
+  delete data.notes[nid];
+  saveData(); renderNotas(); showToast('Nota eliminada');
+}
 
 // ══════════════════════════════════════════
-// OT
+// OT — ÓRDENES DE TRABAJO (Gmail)
 // ══════════════════════════════════════════
 function renderOT(){
   const s=document.getElementById('otView'); if(!s) return;
@@ -2027,62 +2769,139 @@ function renderOT(){
   const otList=Object.entries(data.ots).sort((a,b)=>b[1].createdAt-a[1].createdAt);
   const pending=otList.filter(([,o])=>!o.done).length;
   const done=otList.filter(([,o])=>o.done).length;
+
   s.innerHTML=`
     <div class="card" style="padding:12px 14px;margin-bottom:10px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
-        <div><div style="font-size:14px;font-weight:700;color:#6b21a8">🔧 Órdenes de Trabajo</div><div style="font-size:11px;color:var(--tx3);margin-top:2px">${pending} pendiente${pending!==1?'s':''} · ${done} realizada${done!==1?'s':''}</div></div>
-        <button class="btn" style="background:#6b21a8;color:#fff;border:none;padding:7px 14px;font-size:13px;font-weight:700" onclick="openNewOT()">+ Nueva OT</button>
+        <div>
+          <div style="font-size:14px;font-weight:700;color:#6b21a8">🔧 Órdenes de Trabajo</div>
+          <div style="font-size:11px;color:var(--tx3);margin-top:2px">${pending} pendiente${pending!==1?'s':''} · ${done} realizada${done!==1?'s':''}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" style="background:#f3e8ff;color:#6b21a8;border:none;padding:7px 12px;font-size:12px;font-weight:700" onclick="fetchGmailOTs()">
+            📧 Sincronizar Gmail
+          </button>
+          <button class="btn" style="background:#6b21a8;color:#fff;border:none;padding:7px 14px;font-size:13px;font-weight:700" onclick="openNewOT()">
+            + Nueva OT
+          </button>
+        </div>
       </div>
+      <div id="gmailSyncStatus" style="display:none"></div>
     </div>
-    ${otList.length===0?`<div class="card" style="text-align:center;padding:40px 20px"><div style="font-size:40px;margin-bottom:10px">🔧</div><div style="font-size:15px;font-weight:600;color:var(--tx2);margin-bottom:16px">Sin órdenes de trabajo</div><button class="btn" style="background:#6b21a8;color:#fff;border:none;padding:9px 18px;font-size:13px;font-weight:700" onclick="openNewOT()">+ Nueva OT manual</button></div>`:`<div id="otListContainer">${renderOTList(otList)}</div>`}
+
+    ${otList.length===0
+      ? `<div class="card" style="text-align:center;padding:40px 20px">
+          <div style="font-size:40px;margin-bottom:10px">🔧</div>
+          <div style="font-size:15px;font-weight:600;color:var(--tx2);margin-bottom:6px">Sin órdenes de trabajo</div>
+          <div style="font-size:13px;color:var(--tx3);margin-bottom:16px">Sincroniza tu Gmail para importar emails con código OS+número, o crea una manualmente</div>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+            <button class="btn" style="background:#f3e8ff;color:#6b21a8;border:none;padding:9px 18px;font-size:13px;font-weight:700" onclick="fetchGmailOTs()">📧 Sincronizar Gmail</button>
+            <button class="btn" style="background:#6b21a8;color:#fff;border:none;padding:9px 18px;font-size:13px;font-weight:700" onclick="openNewOT()">+ Nueva OT manual</button>
+          </div>
+        </div>`
+      : `<div id="otListContainer">
+          ${renderOTList(otList)}
+        </div>`
+    }
+
+    <!-- Modal Nueva OT -->
     <div id="otModal" class="modal-bg" style="display:none" onclick="if(event.target===this)closeOTModal()">
       <div class="modal" style="max-width:420px">
         <h3>🔧 Nueva Orden de Trabajo</h3>
-        <div class="fr"><label>Código OS</label><input class="inp" id="ot_codigo" placeholder="Ej: OS-1234" style="font-family:'DM Mono',monospace;font-weight:700"/></div>
-        <div class="fr"><label>Descripción</label><textarea class="inp" id="ot_desc" placeholder="Descripción del trabajo..." style="min-height:80px;resize:vertical"></textarea></div>
-        <div class="fr"><label>Prioridad</label><select class="inp" id="ot_prio"><option value="normal">Normal</option><option value="alta">Alta</option><option value="urgente">Urgente</option></select></div>
-        <div class="fr"><label>Origen</label><input class="inp" id="ot_origen" placeholder="Ej: Email, Verbal..." value="Manual"/></div>
-        <div class="btn-row"><button class="btn-ghost" style="flex:1" onclick="closeOTModal()">Cancelar</button><button class="btn btn-blue" style="flex:1" onclick="saveNewOT()">Crear OT ✓</button></div>
+        <div class="fr"><label>Código OS</label>
+          <input class="inp" id="ot_codigo" placeholder="Ej: OS-1234" style="font-family:'DM Mono',monospace;font-weight:700"/>
+        </div>
+        <div class="fr"><label>Descripción</label>
+          <textarea class="inp" id="ot_desc" placeholder="Descripción del trabajo..." style="min-height:80px;resize:vertical"></textarea>
+        </div>
+        <div class="fr"><label>Prioridad</label>
+          <select class="inp" id="ot_prio">
+            <option value="normal">Normal</option>
+            <option value="alta">Alta</option>
+            <option value="urgente">Urgente</option>
+          </select>
+        </div>
+        <div class="fr"><label>Origen</label>
+          <input class="inp" id="ot_origen" placeholder="Ej: Email, Verbal, Sistema..." value="Manual"/>
+        </div>
+        <div class="btn-row">
+          <button class="btn-ghost" style="flex:1" onclick="closeOTModal()">Cancelar</button>
+          <button class="btn btn-blue" style="flex:1" onclick="saveNewOT()">Crear OT ✓</button>
+        </div>
       </div>
     </div>`;
 }
+
 function renderOTList(otList){
   const pending=otList.filter(([,o])=>!o.done);
-  const done=otList.filter(([,o])=>o.done);
+  const done   =otList.filter(([,o])=>o.done);
   const renderItem=([oid,ot])=>{
     const prioColor=ot.priority==='urgente'?'#dc2626':ot.priority==='alta'?'#d97706':'#6b7280';
     const prioBg=ot.priority==='urgente'?'#fee2e2':ot.priority==='alta'?'#fef3c7':'#f3f4f6';
     const ts=ot.createdAt?new Date(ot.createdAt).toLocaleDateString('es-CL',{day:'numeric',month:'short',year:'numeric'}):'—';
-    return `<div class="ot-item ${ot.done?'ot-done':''}">
-      <div class="ot-check-col"><label class="ot-check-wrap"><input type="checkbox" class="ot-check" ${ot.done?'checked':''} onchange="toggleOT('${oid}',this.checked)"/><span class="ot-checkmark"></span></label></div>
+    const gmailBadge=ot.fromGmail?`<span style="background:#e8f0fe;color:#1a56db;padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700">📧 Gmail</span>`:'';
+    return `<div class="ot-item ${ot.done?'ot-done':''}" id="ot_${oid}">
+      <div class="ot-check-col">
+        <label class="ot-check-wrap" title="${ot.done?'Marcar pendiente':'Marcar como realizada'}">
+          <input type="checkbox" class="ot-check" ${ot.done?'checked':''} onchange="toggleOT('${oid}',this.checked)"/>
+          <span class="ot-checkmark"></span>
+        </label>
+      </div>
       <div class="ot-body">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:3px">
           <span class="ot-code">${esc(ot.code||'—')}</span>
           <span style="background:${prioBg};color:${prioColor};padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700">${ot.priority||'normal'}</span>
+          ${gmailBadge}
           ${ot.doneAt?`<span style="background:#d1fae5;color:#065f46;padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700">✓ ${new Date(ot.doneAt).toLocaleDateString('es-CL',{day:'numeric',month:'short'})}</span>`:''}
         </div>
         <div class="ot-desc">${esc(ot.description||'Sin descripción')}</div>
-        <div style="font-size:10px;color:var(--tx3);margin-top:3px">Creada: ${ts}${ot.origen?` · Origen: ${esc(ot.origen)}`:''}</div>
+        ${ot.origen?`<div style="font-size:10px;color:var(--tx3);margin-top:2px">Origen: ${esc(ot.origen)}</div>`:''}
+        <div style="font-size:10px;color:var(--tx3);margin-top:3px">Creada: ${ts}${ot.gmailDate?` · Email: ${esc(ot.gmailDate)}`:''}${ot.gmailFrom?` · De: ${esc(ot.gmailFrom)}`:''}${ot.gmailSubject?`<br><span style="color:#6b7280">Asunto: ${esc(ot.gmailSubject)}</span>`:''}</div>
       </div>
-      <div class="ot-actions"><button class="ot-del-btn" onclick="deleteOT('${oid}')">🗑️</button></div>
+      <div class="ot-actions">
+        <button class="ot-del-btn" onclick="deleteOT('${oid}')" title="Eliminar">🗑️</button>
+      </div>
     </div>`;
   };
   let html='';
-  if(pending.length){ html+=`<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px">⏳ Pendientes (${pending.length})</div>`; html+=pending.map(renderItem).join(''); }
-  if(done.length){ html+=`<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin:14px 0 8px">✅ Realizadas (${done.length})</div>`; html+=done.map(renderItem).join(''); }
+  if(pending.length){
+    html+=`<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px">⏳ Pendientes (${pending.length})</div>`;
+    html+=pending.map(renderItem).join('');
+  }
+  if(done.length){
+    html+=`<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.06em;margin:14px 0 8px">✅ Realizadas (${done.length})</div>`;
+    html+=done.map(renderItem).join('');
+  }
   return html;
 }
-function toggleOT(oid,checked){
+
+function toggleOT(oid, checked){
   if(!data.ots[oid]) return;
-  data.ots[oid].done=checked; data.ots[oid].doneAt=checked?Date.now():null;
+  data.ots[oid].done=checked;
+  data.ots[oid].doneAt=checked?Date.now():null;
   saveData();
+  // Re-render solo la lista
   const cont=document.getElementById('otListContainer');
-  if(cont){ const otList=Object.entries(data.ots).sort((a,b)=>b[1].createdAt-a[1].createdAt); cont.innerHTML=renderOTList(otList); } else { renderOT(); }
-  showToast(checked?'✅ OT realizada':'↩️ OT pendiente');
+  if(cont){
+    const otList=Object.entries(data.ots).sort((a,b)=>b[1].createdAt-a[1].createdAt);
+    cont.innerHTML=renderOTList(otList);
+  } else { renderOT(); }
+  showToast(checked?'✅ OT marcada como realizada':'↩️ OT marcada como pendiente');
 }
-function deleteOT(oid){ if(!confirm('¿Eliminar esta OT?')) return; delete data.ots[oid]; saveData(); renderOT(); showToast('OT eliminada'); }
-function openNewOT(){ document.getElementById('otModal').style.display='flex'; setTimeout(()=>document.getElementById('ot_codigo').focus(),100); }
+
+function deleteOT(oid){
+  if(!confirm('¿Eliminar esta OT?')) return;
+  markDeleted('ots', oid);
+  delete data.ots[oid];
+  saveData(); renderOT(); showToast('OT eliminada');
+}
+
+function openNewOT(){
+  document.getElementById('otModal').style.display='flex';
+  setTimeout(()=>document.getElementById('ot_codigo').focus(),100);
+}
 function closeOTModal(){ document.getElementById('otModal').style.display='none'; }
+
 function saveNewOT(){
   const code=document.getElementById('ot_codigo').value.trim();
   const desc=document.getElementById('ot_desc').value.trim();
@@ -2092,16 +2911,32 @@ function saveNewOT(){
   if(!data.ots) data.ots={};
   const oid='ot_'+Date.now();
   data.ots[oid]={code,description:desc,priority:prio,origen,done:false,doneAt:null,createdAt:Date.now()};
-  saveData(); closeOTModal(); renderOT(); showToast(`✓ OT ${code} creada`);
+  saveData(); closeOTModal(); renderOT();
+  showToast(`✓ OT ${code} creada`);
 }
 
+// ── SINCRONIZACIÓN CON GMAIL via MCP ──
+function fetchGmailOTs(){
+  // La sincronización automática con Gmail no está disponible en esta versión.
+  const statusEl=document.getElementById('gmailSyncStatus');
+  if(statusEl){
+    statusEl.style.display='block';
+    statusEl.innerHTML=`<div style="background:#fefce8;border:1.5px solid #fde047;border-radius:var(--rs);padding:12px 16px;font-size:13px;color:#854d0e;line-height:1.6">
+      ℹ️ <b>Sincronización con Gmail no disponible</b><br>
+      <span style="font-size:12px">Esta función requiere una integración que no está activa. Crea tus OT manualmente con el formulario de abajo.</span>
+    </div>`;
+    setTimeout(()=>{ statusEl.style.display='none'; }, 5000);
+  }
+  showToast('ℹ️ Usa el formulario para crear OT manualmente', 3500);
+}
 // ══════════════════════════════════════════
-// PRINT / PDF
+// IMPRIMIR
 // ══════════════════════════════════════════
 function printWeek(){
   const dates=getWeekDates(ui.weekOffset);
   const f=dates[0],l=dates[4];
   const wl=`${f.toLocaleDateString('es-CL',{day:'numeric',month:'long'})} — ${l.toLocaleDateString('es-CL',{day:'numeric',month:'long',year:'numeric'})}`;
+  const lvls=['basica','media'];
   let rows='';
   dates.forEach(d=>{
     const ds=dStr(d);
@@ -2110,80 +2945,222 @@ function printWeek(){
     const fd=d.toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'});
     rows+=`<tr><td colspan="4" style="background:#1a56db;color:#fff;font-weight:700;padding:7px 10px;font-size:13px">${fd.charAt(0).toUpperCase()+fd.slice(1)}</td></tr>`;
     mergeClasesDia(clases.map(c=>({...c,tk:data.tickets[c.key]}))).forEach(c=>{
-      const tk=c.tk; const stl=tk==='ok'?'✓ Asistió':tk==='no'?'✕ No asistió':'⏳ Pendiente';
+      const tk=c.tk;
+      const stl=tk==='ok'?'✓ Asistió':tk==='no'?'✕ No asistió':'⏳ Pendiente';
       const stc=tk==='ok'?'#065f46':tk==='no'?'#991b1b':'#92400e';
-      const startT=toAmPm(c._startTime||c.bl.start); const endT=toAmPm(c._endTime||c.bl.end);
-      const nivelTxt=c._niveles&&c._niveles.length>1?'Básica + Media':c.lv==='basica'?'Básica':'Media';
-      rows+=`<tr><td style="padding:6px 10px;font-size:12px;color:#374151;font-family:monospace">${startT}<br><span style="color:#9ca3af;font-size:10px">→ ${endT}</span></td><td style="padding:6px 10px"><span style="background:#eff6ff;color:#1e3a8a;padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700">${nivelTxt}</span></td><td style="padding:6px 10px;font-size:13px;font-weight:600">${c.bk.course}${c.bk.teacher?`<br><span style="font-size:11px;font-weight:400;color:#6b7280">Prof. ${c.bk.teacher}</span>`:''}</td><td style="padding:6px 10px;font-size:11px;font-weight:700;color:${stc}">${stl}</td></tr>`;
+      const startT=toAmPm(c._startTime||c.bl.start);
+      const endT  =toAmPm(c._endTime  ||c.bl.end);
+      const nivelTxt = c._niveles&&c._niveles.length>1?'Básica + Media':c.lv==='basica'?'Básica':'Media';
+      const nivelBg  = c._niveles&&c._niveles.length>1?'#e0e7ff':'#eff6ff';
+      const nivelClr = c._niveles&&c._niveles.length>1?'#3730a3':c.lv==='basica'?'#1e3a8a':'#065f46';
+      rows+=`<tr>
+        <td style="padding:6px 10px;font-size:12px;color:#374151;font-family:monospace">${startT}<br><span style="color:#9ca3af;font-size:10px">→ ${endT}</span></td>
+        <td style="padding:6px 10px;font-size:12px"><span style="background:${nivelBg};color:${nivelClr};padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700">${nivelTxt}</span></td>
+        <td style="padding:6px 10px;font-size:13px;font-weight:600">${c.bk.course}${c.bk.teacher?`<br><span style="font-size:11px;font-weight:400;color:#6b7280">Prof. ${c.bk.teacher}</span>`:''}</td>
+        <td style="padding:6px 10px;font-size:11px;font-weight:700;color:${stc}">${stl}</td>
+      </tr>`;
     });
   });
   const win=window.open('','_blank','width=800,height=600');
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Horario</title><style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;padding:20px}table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #e5e7eb}@media print{.no-print{display:none}}</style></head><body><div class="no-print" style="margin-bottom:16px"><button onclick="window.print()" style="background:#1a56db;color:#fff;border:none;border-radius:8px;padding:9px 20px;font-size:14px;font-weight:700;cursor:pointer">🖨️ Imprimir</button></div><h1>🖥️ ${esc(cfg.schoolName)}</h1><p>Semana: ${wl}</p><table>${rows||'<tr><td colspan="4" style="padding:20px;color:#9ca3af;text-align:center">Sin clases.</td></tr>'}</table></body></html>`);
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Horario — ${esc(cfg.schoolName)}</title>
+  <style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;padding:20px;color:#111}
+  h1{font-size:18px;margin:0 0 4px}p{font-size:12px;color:#6b7280;margin:0 0 16px}
+  table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #e5e7eb}
+  @media print{body{padding:10px}.no-print{display:none}}</style></head>
+  <body>
+  <div class="no-print" style="margin-bottom:16px"><button onclick="window.print()" style="background:#1a56db;color:#fff;border:none;border-radius:8px;padding:9px 20px;font-size:14px;font-weight:700;cursor:pointer">🖨️ Imprimir</button></div>
+  <h1>🖥️ ${esc(cfg.schoolName)}</h1>
+  <p>Taller de Computación · Semana: ${wl}</p>
+  <table>${rows||'<tr><td colspan="4" style="padding:20px;color:#9ca3af;text-align:center">Sin clases agendadas esta semana.</td></tr>'}</table>
+  </body></html>`);
   win.document.close();
 }
+
+// ══════════════════════════════════════════
+// PDF
+// ══════════════════════════════════════════
 function exportPDF(){
   if(typeof window.jspdf==='undefined'){showToast('Cargando PDF…',1500);setTimeout(exportPDF,1500);return;}
   const {jsPDF}=window.jspdf;
   const doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
   const dates=getWeekDates(ui.weekOffset);
+  const datesWE=getWeekendDates(ui.weekOffset);
+  const allDates=[...dates,...datesWE];
   const f=dates[0],l=dates[4];
   const wl=`${f.getDate()}/${f.getMonth()+1}/${f.getFullYear()} — ${l.getDate()}/${l.getMonth()+1}/${l.getFullYear()}`;
   const hoy=new Date().toLocaleDateString('es-CL',{day:'numeric',month:'long',year:'numeric'});
-  const W=210; const BLUE=[26,86,219],BLT=[232,240,254],GREEN=[5,150,105],GLT=[209,250,229],RED=[220,38,38],GRAY=[107,114,128],GLY=[248,249,250],WHT=[255,255,255];
+  const W=210;
+  const BLUE=[26,86,219],BLT=[232,240,254],GREEN=[5,150,105],GLT=[209,250,229];
+  const RED=[220,38,38],GRAY=[107,114,128],GLY=[248,249,250],WHT=[255,255,255];
+
   doc.setFillColor(...BLUE);doc.rect(0,0,W,30,'F');
-  doc.setTextColor(...WHT);doc.setFontSize(15);doc.setFont(undefined,'bold');doc.text('Taller de Computación',14,12);
-  doc.setFontSize(9);doc.setFont(undefined,'normal');doc.text(cfg.schoolName,14,18);doc.setFontSize(8);doc.text(`Semana: ${wl}`,14,24);doc.text(`Generado: ${hoy}`,W-14,24,{align:'right'});
+  doc.setTextColor(...WHT);doc.setFontSize(15);doc.setFont(undefined,'bold');
+  doc.text('Taller de Computación',14,12);
+  doc.setFontSize(9);doc.setFont(undefined,'normal');
+  doc.text(cfg.schoolName,14,18);
+  doc.setFontSize(8);
+  doc.text(`Semana: ${wl}`,14,24);
+  doc.text(`Generado: ${hoy}`,W-14,24,{align:'right'});
   let yPos=36;
-  const byDay=dates.map(d=>{ const ds=dStr(d); const clases=getAllBookingsForDay(ds,false).map(item=>({...item,tk:data.tickets[item.key]})); return {d,ds,clases}; });
+
+  const byDay=allDates.map(d=>{
+    const ds=dStr(d);
+    const isWEDay=d.getDay()===0||d.getDay()===6;
+    const clases=getAllBookingsForDay(ds, isWEDay).map(item=>({...item, tk: data.tickets[item.key]}));
+    return {d,ds,clases};
+  });
+
   const total=byDay.reduce((s,dy)=>s+dy.clases.length,0);
   const asistio=byDay.flatMap(dy=>dy.clases).filter(c=>c.tk==='ok').length;
   const noAsis=byDay.flatMap(dy=>dy.clases).filter(c=>c.tk==='no').length;
   const boxW=(W-28-9)/4;
-  [{label:'Total',val:total,c:BLUE,b:BLT},{label:'Asistieron',val:asistio,c:GREEN,b:GLT},{label:'No asistieron',val:noAsis,c:RED,b:[254,226,226]},{label:'Sin confirmar',val:total-asistio-noAsis,c:[180,120,0],b:[254,243,199]}].forEach((st,i)=>{
-    const x=14+i*(boxW+3); doc.setFillColor(...st.b);doc.setDrawColor(...st.c);doc.roundedRect(x,yPos,boxW,16,2,2,'FD');doc.setTextColor(...st.c);doc.setFontSize(14);doc.setFont(undefined,'bold');doc.text(String(st.val),x+boxW/2,yPos+9,{align:'center'});doc.setFontSize(7);doc.setFont(undefined,'normal');doc.text(st.label,x+boxW/2,yPos+14,{align:'center'});
+  [{label:'Total clases',val:total,c:BLUE,b:BLT},{label:'Asistieron',val:asistio,c:GREEN,b:GLT},
+   {label:'No asistieron',val:noAsis,c:RED,b:[254,226,226]},{label:'Sin confirmar',val:total-asistio-noAsis,c:[180,120,0],b:[254,243,199]}
+  ].forEach((st,i)=>{
+    const x=14+i*(boxW+3);
+    doc.setFillColor(...st.b);doc.setDrawColor(...st.c);
+    doc.roundedRect(x,yPos,boxW,16,2,2,'FD');
+    doc.setTextColor(...st.c);doc.setFontSize(14);doc.setFont(undefined,'bold');
+    doc.text(String(st.val),x+boxW/2,yPos+9,{align:'center'});
+    doc.setFontSize(7);doc.setFont(undefined,'normal');
+    doc.text(st.label,x+boxW/2,yPos+14,{align:'center'});
   });
   yPos+=22;
-  byDay.forEach(({d,clases})=>{
-    if(!clases.length) return;
-    if(yPos+12+clases.length*20+8>270){doc.addPage();yPos=16;}
-    const fecha=d.toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'});
-    doc.setFillColor(...BLUE);doc.roundedRect(14,yPos,W-28,10,2,2,'F');doc.setTextColor(...WHT);doc.setFontSize(9);doc.setFont(undefined,'bold');doc.text(fecha.charAt(0).toUpperCase()+fecha.slice(1),18,yPos+6.8);doc.setFontSize(8);doc.setFont(undefined,'normal');doc.text(`${clases.length} clase${clases.length>1?'s':''}`,W-18,yPos+6.8,{align:'right'});yPos+=12;
-    mergeClasesDia(clases).forEach((c,ci)=>{
-      const rH=18;const barColor=c.lv==='basica'?BLUE:GREEN;const badgeBg=c.lv==='basica'?BLT:GLT;const badgeTxt=c.lv==='basica'?'Básica':'Media';
-      doc.setFillColor(...(ci%2===0?WHT:GLY));doc.rect(14,yPos,W-28,rH,'F');doc.setFillColor(...barColor);doc.rect(14,yPos,3,rH,'F');
-      const tS=toAmPm(c._startTime||c.bl.start),tE=toAmPm(c._endTime||c.bl.end);
-      doc.setTextColor(...barColor);doc.setFontSize(7.5);doc.setFont(undefined,'bold');doc.text(tS,20,yPos+6.5);doc.setFontSize(6.5);doc.setFont(undefined,'normal');doc.text('→ '+tE,20,yPos+12);
-      doc.setFillColor(...badgeBg);doc.roundedRect(40,yPos+3.5,17,5,1,1,'F');doc.setTextColor(...barColor);doc.setFontSize(6);doc.setFont(undefined,'bold');doc.text(badgeTxt,48.5,yPos+7.2,{align:'center'});
-      doc.setTextColor(17,24,39);doc.setFontSize(8.5);doc.setFont(undefined,'bold');doc.text((c.bk.course.length>32?c.bk.course.slice(0,30)+'…':c.bk.course),63,yPos+7);
-      if(c.bk.teacher){doc.setTextColor(...GRAY);doc.setFontSize(7);doc.setFont(undefined,'normal');doc.text(`Prof. ${c.bk.teacher}`.slice(0,28),63,yPos+13.5);}
-      let sC,sL,sB;if(c.tk==='ok'){sC=GREEN;sL='✓ Asistió';sB=GLT;}else if(c.tk==='no'){sC=RED;sL='✕ No asistió';sB=[254,226,226];}else{sC=[180,120,0];sL='⏳ Pendiente';sB=[254,243,199];}
-      const sW=28;doc.setFillColor(...sB);doc.roundedRect(W-14-sW-2,yPos+5,sW,7,1.5,1.5,'F');doc.setTextColor(...sC);doc.setFontSize(7);doc.setFont(undefined,'bold');doc.text(sL,W-14-sW/2-2,yPos+9.8,{align:'center'});
-      doc.setDrawColor(229,231,235);doc.setLineWidth(0.2);doc.line(14,yPos+rH,W-14,yPos+rH);yPos+=rH;
+
+  if(total===0){
+    doc.setTextColor(...GRAY);doc.setFontSize(11);
+    doc.text('No hay reservas esta semana.',14,yPos+10);
+  } else {
+    byDay.forEach(({d,clases})=>{
+      if(!clases.length) return;
+      if(yPos+12+clases.length*20+8>270){ doc.addPage(); yPos=16; }
+      const fecha=d.toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'});
+      doc.setFillColor(...BLUE);doc.roundedRect(14,yPos,W-28,10,2,2,'F');
+      doc.setTextColor(...WHT);doc.setFontSize(9);doc.setFont(undefined,'bold');
+      doc.text(fecha.charAt(0).toUpperCase()+fecha.slice(1),18,yPos+6.8);
+      doc.setFontSize(8);doc.setFont(undefined,'normal');
+      doc.text(`${clases.length} clase${clases.length>1?'s':''}`,W-18,yPos+6.8,{align:'right'});
+      yPos+=12;
+      mergeClasesDia(clases).forEach((c,ci)=>{
+        const rH=18;
+        const isMultiNivel = c._niveles && c._niveles.length > 1;
+        const barColor = isMultiNivel ? [99,102,241] : (c.lv==='basica'?BLUE:GREEN);
+        const badgeBg  = isMultiNivel ? [224,231,255] : (c.lv==='basica'?BLT:GLT);
+        const badgeTxt = isMultiNivel ? 'Bás+Med' : (c.lv==='basica'?'Básica':'Media');
+        doc.setFillColor(...(ci%2===0?WHT:GLY));doc.rect(14,yPos,W-28,rH,'F');
+        doc.setFillColor(...barColor);doc.rect(14,yPos,3,rH,'F');
+        const tS=toAmPm(c._startTime||c.bl.start), tE=toAmPm(c._endTime||c.bl.end);
+        doc.setTextColor(...barColor);
+        doc.setFontSize(7.5);doc.setFont(undefined,'bold');doc.text(tS,20,yPos+6.5);
+        doc.setFontSize(6.5);doc.setFont(undefined,'normal');doc.text('→ '+tE,20,yPos+12);
+        doc.setFillColor(...badgeBg);doc.roundedRect(40,yPos+3.5,isMultiNivel?20:17,5,1,1,'F');
+        doc.setTextColor(...barColor);doc.setFontSize(6);doc.setFont(undefined,'bold');
+        doc.text(badgeTxt,isMultiNivel?50:48.5,yPos+7.2,{align:'center'});
+        doc.setTextColor(17,24,39);doc.setFontSize(8.5);doc.setFont(undefined,'bold');
+        doc.text((c.bk.course.length>32?c.bk.course.slice(0,30)+'…':c.bk.course),63,yPos+7);
+        if(c.bk.teacher){doc.setTextColor(...GRAY);doc.setFontSize(7);doc.setFont(undefined,'normal');doc.text(`Prof. ${c.bk.teacher}`.slice(0,28),63,yPos+13.5);}
+        let sC,sL,sB;
+        if(c.tk==='ok'){sC=GREEN;sL='✓ Asistió';sB=GLT;}
+        else if(c.tk==='no'){sC=RED;sL='✕ No asistió';sB=[254,226,226];}
+        else{sC=[180,120,0];sL='⏳ Pendiente';sB=[254,243,199];}
+        const sW=28;
+        doc.setFillColor(...sB);doc.roundedRect(W-14-sW-2,yPos+5,sW,7,1.5,1.5,'F');
+        doc.setTextColor(...sC);doc.setFontSize(7);doc.setFont(undefined,'bold');
+        doc.text(sL,W-14-sW/2-2,yPos+9.8,{align:'center'});
+        doc.setDrawColor(229,231,235);doc.setLineWidth(0.2);doc.line(14,yPos+rH,W-14,yPos+rH);
+        yPos+=rH;
+      });
+      yPos+=8;
     });
-    yPos+=8;
-  });
+  }
+
   const pages=doc.internal.getNumberOfPages();
-  for(let i=1;i<=pages;i++){ doc.setPage(i);doc.setFillColor(...GLY);doc.rect(0,287,W,10,'F');doc.setTextColor(...GRAY);doc.setFontSize(7);doc.setFont(undefined,'normal');doc.text(`${cfg.schoolName} · Taller de Computación · ${hoy}`,14,293);doc.text(`Página ${i} de ${pages}`,W-14,293,{align:'right'}); }
+  for(let i=1;i<=pages;i++){
+    doc.setPage(i);
+    doc.setFillColor(...GLY);doc.rect(0,287,W,10,'F');
+    doc.setTextColor(...GRAY);doc.setFontSize(7);doc.setFont(undefined,'normal');
+    doc.text(`${cfg.schoolName} · Taller de Computación · ${hoy}`,14,293);
+    doc.text(`Página ${i} de ${pages}`,W-14,293,{align:'right'});
+  }
   doc.save(`Taller_${dStr(f)}_al_${dStr(l)}.pdf`);
   showToast('📄 PDF guardado');
+}
+
+// ══════════════════════════════════════════
+// THEME MANAGEMENT
+// ══════════════════════════════════════════
+(function initTheme(){
+  const saved = localStorage.getItem('tc3_theme') || 'light';
+  document.documentElement.setAttribute('data-theme', saved);
+  const meta = document.getElementById('themeColorMeta');
+  if(meta) meta.content = saved === 'dark' ? '#0d1a2e' : '#1a56db';
+})();
+
+function toggleTheme(){
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('tc3_theme', next);
+  // Update meta theme-color
+  const meta = document.getElementById('themeColorMeta');
+  if(meta) meta.content = next === 'dark' ? '#0d1a2e' : '#1a56db';
+  // Update toggle button icon
+  document.querySelectorAll('#themeToggleBtn').forEach(btn => {
+    btn.textContent = next === 'dark' ? '☀️' : '🌙';
+  });
+  showToast(next === 'dark' ? '🌙 Tema oscuro activado' : '☀️ Tema claro activado', 2000);
+}
+
+function syncThemeButton(){
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  document.querySelectorAll('#themeToggleBtn').forEach(btn => {
+    btn.textContent = current === 'dark' ? '☀️' : '🌙';
+  });
+}
+
+// ══════════════════════════════════════════
+// COPY NOTE
+// ══════════════════════════════════════════
+function copyNota(nid){
+  const nota = data.notes[nid];
+  if(!nota) return;
+  const text = [nota.title, nota.body].filter(Boolean).join('\n\n').trim();
+  if(!text){ showToast('La nota está vacía', 1500); return; }
+  navigator.clipboard.writeText(text).then(()=>{
+    const btn = document.querySelector(`#nota_${nid} .nota-copy-btn`);
+    if(btn){ btn.classList.add('copied'); btn.textContent='✓'; setTimeout(()=>{ btn.classList.remove('copied'); btn.textContent='⎘'; },1800); }
+    showToast('📋 Nota copiada', 1800);
+  }).catch(()=>{
+    // Fallback for non-https
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast('📋 Nota copiada', 1800);
+  });
 }
 
 // ══════════════════════════════════════════
 // EVENTS
 // ══════════════════════════════════════════
 document.getElementById('bookModal').addEventListener('click',function(e){ if(e.target===this) closeBook(); });
-document.getElementById('inviteModal').addEventListener('click',function(e){ if(e.target===this) closeInviteModal(); });
 document.getElementById('bCourse').addEventListener('keydown',e=>{ if(e.key==='Enter') saveBook(); });
 document.getElementById('lPass').addEventListener('keydown',e=>{ if(e.key==='Enter') doLogin(); });
 document.getElementById('rPass2').addEventListener('keydown',e=>{ if(e.key==='Enter') doRegister(); });
 
+// Reanudar motor al volver a la pestaña
 document.addEventListener('visibilitychange', () => {
-  if(document.visibilityState === 'visible' && cfg && !window._isReadOnly) {
+  if(document.visibilityState === 'visible' && cfg) {
     addNotifLog('Pestaña activa — chequeo inmediato', 'ok');
-    stopNotifEngine(); startNotifEngine();
+    // Reiniciar intervalo para mantener precisión de timing
+    stopNotifEngine();
+    startNotifEngine(); // llama checkPendingNotifs() internamente
   }
 });
-setInterval(() => { if(cfg && !window._isReadOnly) syncToGAS(); }, 5 * 60 * 1000);
+
+// Sincronizar GAS cada 5 minutos mientras la web esté abierta
+setInterval(() => { if(cfg) syncToGAS(); }, 5 * 60 * 1000);
 </script>
 </body>
 </html>
